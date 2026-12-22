@@ -1,4 +1,8 @@
+# 历史设计记录
 
+> **本文已停止作为接入协议维护。** 下文中的 `api.auth`、JWT 等描述属于旧设计，与当前默认实现不一致。当前认证使用 `authenticate` 和 version 2 AES-GCM 加密凭证。
+>
+> 新接入请阅读[接入指南](接入指南.md)和[服务接口文档](服务接口文档.md)；内容冲突时以后者为准。
 
 - [go 实现的一个简单客户端](https://github.com/glide-im/glide_cli)
 
