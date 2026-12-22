@@ -1,0 +1,108 @@
+name: Docker & GitHub Release
+
+# 推送 v* 形式的 tag（如 v1.4.4）时触发:
+#   1. 构建 Docker 镜像并推送到 Docker Hub
+#   2. 创建 GitHub Release（自动生成 release notes，附带二进制包）
+# 需要在仓库 Settings -> Secrets and variables -> Actions 中配置:
+#   DOCKERHUB_USERNAME: Docker Hub 用户名
+#   DOCKERHUB_TOKEN:    Docker Hub Access Token（建议只读+写权限的 PAT，不要用账号密码）
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 由 tag 生成镜像标签: v1.4.4 -> 1.4.4 / 1.4 / latest
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/glide-im
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # GitHub Runner 在海外，覆盖 Dockerfile 默认的 goproxy.cn
+          build-args: |
+            GOPROXY=https://proxy.golang.org,direct
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  github-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # 创建 Release 需要写权限
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22" # 与 Dockerfile 构建阶段保持一致
+          cache-dependency-path: go.sum
+
+      # 产物与 build/ 脚本一致: 二进制 + config.toml 打包
+      - name: Build binaries
+        run: |
+          mkdir -p dist
+          build() {
+            local os=$1 arch=$2 bin=im_service
+            [ "$os" = "windows" ] && bin=im_service.exe
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
+              go build -trimpath -ldflags="-s -w" -o "dist/$bin" ./cmd/im_service
+            cp config/config.toml dist/config.toml
+            if [ "$os" = "windows" ]; then
+              (cd dist && zip -q "im_service_${os}_${arch}.zip" "$bin" config.toml)
+            else
+              tar -czf "dist/im_service_${os}_${arch}.tar.gz" -C dist "$bin" config.toml
+            fi
+            rm -f "dist/$bin" dist/config.toml
+          }
+          build linux amd64
+          build linux arm64
+          build windows amd64
+          ls -lh dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }} # v1.5.0-rc1 之类标记为预发布
+          files: |
+            dist/*.tar.gz
+            dist/*.zip

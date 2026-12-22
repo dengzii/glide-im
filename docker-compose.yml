@@ -1,0 +1,48 @@
+services:
+  im:
+    build: .
+    image: glide-im:latest
+    container_name: glide-im
+    restart: unless-stopped
+    ports:
+      - "8083:8083" # WebSocket 客户端接入
+      - "8092:8092" # RPC 管理接口，仅供业务 API 服务调用，生产环境请限制来源
+    volumes:
+      - ./deploy/config.toml:/app/config/config.toml:ro
+    # 开启消息存储（deploy/config.toml 中 StoreMessageHistory=true）时，
+    # 取消下面注释，并用 --profile storage 启动 MySQL/Redis：
+    # depends_on:
+    #   mysql:
+    #     condition: service_healthy
+    #   redis:
+    #     condition: service_started
+
+  mysql:
+    image: mysql:8.0
+    profiles: ["storage"]
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: im-service
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-proot"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["storage"]
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+volumes:
+  mysql_data:
+  redis_data:

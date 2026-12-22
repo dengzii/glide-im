@@ -1,0 +1,38 @@
+# Docker 部署配置示例
+# 通过 docker-compose 挂载到容器内 /app/config/config.toml 生效
+# 生产环境务必修改 SecretKey / JwtSecret / 数据库密码
+
+[CommonConf]
+StoreMessageHistory = false # 开启后需要 MySQL 可达，且库中已建好 im_chat_message 表（仓库未提供建表 SQL）
+StoreOfflineMessage = false # 离线存储尚未形成默认闭环，见 README「存储与离线」
+SecretKey = "change_me_secret_key" # 服务秘钥，需与业务 API 服务一致
+
+[WsServer]
+Addr = "0.0.0.0"
+Port = 8083
+JwtSecret = "change_me_jwt_secret"
+ID = "node1" # 单机部署忽略
+
+[IMRpcServer]
+Addr = "0.0.0.0"
+Port = 8092
+Network = "tcp"
+Etcd = []  # 单机部署忽略
+Name = "im_rpc_server"
+
+[MySql] # StoreMessageHistory=false 时不会连接
+Host = "mysql" # compose 服务名；外部数据库改为实际地址
+Port = 3306
+Username = "root"
+Password = "root"
+Db = "im-service"
+Charset = "utf8mb4"
+
+[Kafka]
+address = []
+
+[Redis]
+Host = "redis" # compose 服务名；不用 Redis 可留空
+Port = 6379
+Db = 8
+Password = ""

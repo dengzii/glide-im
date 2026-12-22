@@ -1,0 +1,9 @@
+.git
+.idea
+.vscode
+_config_local
+build
+*.tar.gz
+*.exe
+Dockerfile
+docker-compose.yml
