@@ -56,16 +56,17 @@ func NewHandlerWithOptions(gateway gate.Gateway, opts *MessageHandlerOptions) (*
 func (d *MessageHandlerImpl) InitDefaultHandler(callback func(action messages.Action, fn HandlerFunc) HandlerFunc) {
 
 	m := map[messages.Action]HandlerFunc{
-		messages.ActionChatMessage:     d.handleChatMessage,
-		messages.ActionGroupMessage:    d.handleGroupMsg,
-		messages.ActionApiGroupMembers: d.handleApiGroupMembers,
-		messages.ActionAckRequest:      d.handleAckRequest,
-		messages.ActionAckGroupMsg:     d.handleAckGroupMsgRequest,
-		messages.AckOffline:            d.handleAckOffline,
-		messages.ActionHeartbeat:       d.handleHeartbeat,
-		messages.ActionInternalOnline:  d.handleInternalOnline,
-		messages.ActionInternalOffline: d.handleInternalOffline,
-		messages.ActionApiSubUserState: d.userState.subUserStateApi,
+		messages.ActionChatMessage:       d.handleChatMessage,
+		messages.ActionChatMessageResend: d.handleChatMessage,
+		messages.ActionGroupMessage:      d.handleGroupMsg,
+		messages.ActionApiGroupMembers:   d.handleApiGroupMembers,
+		messages.ActionAckRequest:        d.handleAckRequest,
+		messages.ActionAckGroupMsg:       d.handleAckGroupMsgRequest,
+		messages.AckOffline:              d.handleAckOffline,
+		messages.ActionHeartbeat:         d.handleHeartbeat,
+		messages.ActionInternalOnline:    d.handleInternalOnline,
+		messages.ActionInternalOffline:   d.handleInternalOffline,
+		messages.ActionApiSubUserState:   d.userState.subUserStateApi,
 	}
 	for action, handlerFunc := range m {
 		if callback != nil {

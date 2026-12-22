@@ -53,10 +53,9 @@ func (u *UserState) onUserOffline(id gate.ID) {
 	defer u.mu.Unlock()
 
 	mySubList, ok := u.subscribers[id.UID()]
-	if !ok || len(mySubList) == 0 {
-		return
+	if ok && len(mySubList) > 0 {
+		u.notifyOffline(id, mySubList)
 	}
-	u.notifyOffline(id, mySubList)
 
 	myId := id.UID()
 	sub, ok := u.mySubs[myId]
@@ -68,7 +67,7 @@ func (u *UserState) onUserOffline(id gate.ID) {
 		if !ok2 {
 			continue
 		}
-		delete(target, uid)
+		delete(target, myId)
 	}
 	delete(u.mySubs, myId)
 }
@@ -105,7 +104,7 @@ func (u *UserState) subUserStateApi(c *gate.Info, m *messages.GlideMessage) erro
 func (u *UserState) notifyOnline(src gate.ID, to map[string]byte) {
 	notify := messages.NewMessage(0, messages.ActionNotifyUserState, UserStateData{
 		Uid:    src.UID(),
-		Online: false,
+		Online: true,
 	})
 	for uid := range to {
 		_ = u.gateway.EnqueueMessage(gate.NewID2(uid), notify)
@@ -121,7 +120,7 @@ func (u *UserState) notifyOnline(src gate.ID, to map[string]byte) {
 func (u *UserState) notifyOffline(src gate.ID, to map[string]byte) {
 	notify := messages.NewMessage(0, messages.ActionNotifyUserState, UserStateData{
 		Uid:    src.UID(),
-		Online: true,
+		Online: false,
 	})
 	for uid := range to {
 		_ = u.gateway.EnqueueMessage(gate.NewID2(uid), notify)
