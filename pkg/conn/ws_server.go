@@ -1,10 +1,13 @@
 package conn
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"github.com/gorilla/websocket"
 	"net/http"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 type WsServerOptions struct {
@@ -16,10 +19,11 @@ type WsServer struct {
 	options  *WsServerOptions
 	upgrader websocket.Upgrader
 	handler  ConnectionHandler
+	httpSrv  *http.Server
 }
 
 // NewWsServer options can be nil, use default value when nil.
-func NewWsServer(options *WsServerOptions) Server {
+func NewWsServer(options *WsServerOptions) *WsServer {
 
 	if options == nil {
 		options = &WsServerOptions{
@@ -58,12 +62,27 @@ func (ws *WsServer) SetConnHandler(handler ConnectionHandler) {
 }
 
 func (ws *WsServer) Run(host string, port int) error {
+	// Use a dedicated mux instead of http.DefaultMux so multiple servers can run
+	// in the same process without conflicting on the global registry.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", ws.handleWebSocketRequest)
 
-	http.HandleFunc("/ws", ws.handleWebSocketRequest)
-
-	addr := fmt.Sprintf("%s:%d", host, port)
-	if err := http.ListenAndServe(addr, nil); err != nil {
-		return err
+	ws.httpSrv = &http.Server{
+		Addr:    fmt.Sprintf("%s:%d", host, port),
+		Handler: mux,
 	}
-	return nil
+	err := ws.httpSrv.ListenAndServe()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// Shutdown gracefully stops the HTTP server, waiting for active connections to
+// finish within the context deadline.
+func (ws *WsServer) Shutdown(ctx context.Context) error {
+	if ws.httpSrv == nil {
+		return nil
+	}
+	return ws.httpSrv.Shutdown(ctx)
 }

@@ -1,50 +1,55 @@
 package gate
 
 import (
-	"errors"
-	"github.com/glide-im/glide/pkg/conn"
-	"github.com/glide-im/glide/pkg/logger"
-	"github.com/glide-im/glide/pkg/messages"
-	"github.com/glide-im/glide/pkg/timingwheel"
 	"sync"
 	"sync/atomic"
 	"time"
-)
 
-// tw is a timer for heartbeat.
-var tw = timingwheel.NewTimingWheel(time.Millisecond*500, 3, 20)
+	"github.com/glide-im/glide/pkg/conn"
+	"github.com/glide-im/glide/pkg/logger"
+	"github.com/glide-im/glide/pkg/messages"
+)
 
 const (
 	defaultServerHeartbeatDuration = time.Second * 30
 	defaultHeartbeatDuration       = time.Second * 20
 	defaultHeartbeatLostLimit      = 3
 	defaultCloseImmediately        = false
+
+	// messageQueueSize is the per-client outbound buffer. When it is full,
+	// EnqueueMessage returns ErrQueueFull instead of silently dropping.
+	messageQueueSize = 100
 )
 
-// client state
+// UserClient lifecycle states.
+//
+//	stateInit ──Run()──> stateRunning ──Exit()──> stateClosed
+//
+// Run and Exit are each effective exactly once (guarded by CAS). Channels are
+// created once in the constructor and never recreated, so messages enqueued
+// before Run are not lost and a second Run cannot spawn duplicate loops.
 const (
-	_ int32 = iota
-	// stateRunning client is running, can runRead and runWrite message.
+	stateInit int32 = iota
 	stateRunning
-	// stateClosed client is closed, cannot do anything.
 	stateClosed
 )
 
 // ClientConfig client config
 type ClientConfig struct {
 
-	// ClientHeartbeatDuration is the duration of heartbeat.
+	// ClientHeartbeatDuration is the max interval between messages received from
+	// the client before a heartbeat is counted as lost.
 	ClientHeartbeatDuration time.Duration
 
-	// ServerHeartbeatDuration is the duration of server heartbeat.
+	// ServerHeartbeatDuration is the interval at which the server sends heartbeats.
 	ServerHeartbeatDuration time.Duration
 
-	// HeartbeatLostLimit is the max lost heartbeat count.
+	// HeartbeatLostLimit is the max lost heartbeat count before exit.
 	HeartbeatLostLimit int
 
-	// CloseImmediately true express when client exit, discard all message in queue, and close connection immediately,
-	// otherwise client will close runRead, and mark as stateClosing, the client cannot receive and enqueue message,
-	// after all message in queue is sent, client will close runWrite and connection.
+	// CloseImmediately true means on exit discard all queued messages and close
+	// the connection immediately; otherwise the write loop drains the queue
+	// before closing.
 	CloseImmediately bool
 }
 
@@ -63,70 +68,108 @@ type DefaultClient interface {
 var _ DefaultClient = (*UserClient)(nil)
 
 // UserClient represent a user conn client.
+//
+// Concurrency model:
+//   - info, credentials, config and msgHandler are guarded by mu. Objects stored
+//     behind credentials/config are immutable once published (copy-on-write).
+//   - hbC is owned exclusively by the runRead goroutine, hbS by runWrite; both
+//     come from the injected Clock.
+//   - messages is never closed; shutdown is signalled via done/closeReadCh/
+//     closeWriteCh, so EnqueueMessage never sends on a closed channel.
+//   - All connection writes happen on the runWrite goroutine only.
 type UserClient struct {
 
 	// conn is the real connection
 	conn conn.Connection
 
-	// state is the client state
+	// state is the client lifecycle state (atomic)
 	state int32
 
-	// queuedMessage message count in the messages channel
+	// queuedMessage message count in the messages channel (atomic)
 	queuedMessage int64
 	// messages is the buffered channel for message to push to client.
 	messages chan *messages.GlideMessage
 
-	// closeReadCh is the channel for runRead goroutine to close
+	// closeReadCh signals runRead to stop
 	closeReadCh chan struct{}
-	// closeWriteCh is the channel for runWrite goroutine to close
+	// closeWriteCh signals runWrite to stop (draining first unless CloseImmediately)
 	closeWriteCh chan struct{}
+	// done is closed when the client is fully closed; EnqueueMessage rejects after it.
+	done chan struct{}
 
-	// closeWriteOnce is the once for close runWrite goroutine
 	closeWriteOnce sync.Once
-	// closeReadOnce is the once for close runRead goroutine
-	closeReadOnce sync.Once
-	// closeOnce is the once for close messages channel and connection
-	closeOnce sync.Once
+	closeReadOnce  sync.Once
+	closeOnce      sync.Once
 
-	// hbC is the timer for client heartbeat
-	hbC *timingwheel.Task
-	// hbS is the timer for server heartbeat
-	hbS *timingwheel.Task
-	// hbLost is the count of heartbeat lost
+	// hbC is the client-heartbeat timer (owned by runRead)
+	hbC Timer
+	// hbS is the server-heartbeat timer (owned by runWrite)
+	hbS Timer
+	// hbLost is the count of consecutive lost heartbeats (atomic)
 	hbLost int32
 
-	// info is the client info
+	// info is the client info, guarded by mu
 	info *Info
 
 	mu          sync.Mutex
 	credentials *ClientAuthCredentials
-
-	// mgr the client manager which manage this client
-	mgr Gateway
-	// msgHandler client message handler
+	// msgHandler client message handler, guarded by mu
 	msgHandler MessageHandler
-
-	// config is the client config
+	// config is the client config, guarded by mu (copy-on-write)
 	config *ClientConfig
+
+	// mgr the client manager which manages this client, guarded by mu
+	mgr Gateway
+
+	// d holds the injected collaborators (reader/codec/clock).
+	d deps
 }
 
-func NewClientWithConfig(conn conn.Connection, mgr Gateway, handler MessageHandler, config *ClientConfig) DefaultClient {
-	if config == nil {
-		config = &ClientConfig{
-			ClientHeartbeatDuration: defaultHeartbeatDuration,
-			ServerHeartbeatDuration: defaultServerHeartbeatDuration,
-			HeartbeatLostLimit:      defaultHeartbeatLostLimit,
-			CloseImmediately:        false,
-		}
+func defaultClientConfig() *ClientConfig {
+	return &ClientConfig{
+		ClientHeartbeatDuration: defaultHeartbeatDuration,
+		ServerHeartbeatDuration: defaultServerHeartbeatDuration,
+		HeartbeatLostLimit:      defaultHeartbeatLostLimit,
+		CloseImmediately:        defaultCloseImmediately,
 	}
+}
 
-	ret := UserClient{
+// sanitizeConfig returns a copy of cfg with non-positive values replaced by
+// defaults, so a zero/negative heartbeat duration can never create an
+// immediately-firing (or panicking) timer.
+func sanitizeConfig(cfg *ClientConfig) *ClientConfig {
+	c := *cfg
+	if c.ClientHeartbeatDuration <= 0 {
+		c.ClientHeartbeatDuration = defaultHeartbeatDuration
+	}
+	if c.ServerHeartbeatDuration <= 0 {
+		c.ServerHeartbeatDuration = defaultServerHeartbeatDuration
+	}
+	if c.HeartbeatLostLimit <= 0 {
+		c.HeartbeatLostLimit = defaultHeartbeatLostLimit
+	}
+	return &c
+}
+
+// NewClientWithConfig creates a client with production collaborators.
+func NewClientWithConfig(conn conn.Connection, mgr Gateway, handler MessageHandler, config *ClientConfig) DefaultClient {
+	return newClientWithDeps(conn, mgr, handler, config, defaultDeps())
+}
+
+// newClientWithDeps is the internal constructor allowing dependency injection
+// (used by the gateway and by tests).
+func newClientWithDeps(conn conn.Connection, mgr Gateway, handler MessageHandler, config *ClientConfig, d deps) DefaultClient {
+	if config == nil {
+		config = defaultClientConfig()
+	}
+	config = sanitizeConfig(config)
+
+	ret := &UserClient{
 		conn:         conn,
-		messages:     make(chan *messages.GlideMessage, 100),
+		messages:     make(chan *messages.GlideMessage, messageQueueSize),
 		closeReadCh:  make(chan struct{}),
 		closeWriteCh: make(chan struct{}),
-		hbC:          tw.After(config.ClientHeartbeatDuration),
-		hbS:          tw.After(config.ServerHeartbeatDuration),
+		done:         make(chan struct{}),
 		info: &Info{
 			ConnectionAt: time.Now().UnixMilli(),
 			CliAddr:      conn.GetConnInfo().Addr,
@@ -134,8 +177,9 @@ func NewClientWithConfig(conn conn.Connection, mgr Gateway, handler MessageHandl
 		mgr:        mgr,
 		msgHandler: handler,
 		config:     config,
+		d:          d.withDefaults(),
 	}
-	return &ret
+	return ret
 }
 
 func NewClient(conn conn.Connection, mgr Gateway, handler MessageHandler) DefaultClient {
@@ -148,9 +192,16 @@ func (c *UserClient) SetCredentials(credentials *ClientAuthCredentials) {
 	c.credentials = credentials
 	c.info.ConnectionId = credentials.ConnectionID
 	if credentials.ConnectionConfig != nil {
-		c.config.HeartbeatLostLimit = credentials.ConnectionConfig.AllowMaxHeartbeatLost
-		c.config.CloseImmediately = credentials.ConnectionConfig.CloseImmediately
-		c.config.ClientHeartbeatDuration = time.Duration(credentials.ConnectionConfig.HeartbeatDuration) * time.Second
+		// copy-on-write: publish a new config instead of mutating the shared one.
+		nc := *c.config
+		if credentials.ConnectionConfig.AllowMaxHeartbeatLost > 0 {
+			nc.HeartbeatLostLimit = credentials.ConnectionConfig.AllowMaxHeartbeatLost
+		}
+		nc.CloseImmediately = credentials.ConnectionConfig.CloseImmediately
+		if credentials.ConnectionConfig.HeartbeatDuration > 0 {
+			nc.ClientHeartbeatDuration = time.Duration(credentials.ConnectionConfig.HeartbeatDuration) * time.Second
+		}
+		c.config = &nc
 	}
 }
 
@@ -160,23 +211,37 @@ func (c *UserClient) GetCredentials() *ClientAuthCredentials {
 	return c.credentials
 }
 
+func (c *UserClient) getConfig() *ClientConfig {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.config
+}
+
 func (c *UserClient) AddMessageInterceptor(interceptor MessageInterceptor) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	h := c.msgHandler
 	c.msgHandler = func(cliInfo *Info, msg *messages.GlideMessage) {
 		if interceptor(c, msg) {
 			return
 		}
-		h(cliInfo, msg)
+		if h != nil {
+			h(cliInfo, msg)
+		}
 	}
 }
 
 func (c *UserClient) GetInfo() Info {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return *c.info
 }
 
 // SetID set client id.
 func (c *UserClient) SetID(id ID) {
+	c.mu.Lock()
 	c.info.ID = id
+	c.mu.Unlock()
 }
 
 // IsRunning return true if client is running
@@ -185,36 +250,39 @@ func (c *UserClient) IsRunning() bool {
 }
 
 // EnqueueMessage enqueue message to client message queue.
-func (c *UserClient) EnqueueMessage(msg *messages.GlideMessage) (err error) {
+// It returns ErrClientClosed if the client is closed, and ErrQueueFull if the
+// outbound buffer is full (the message is NOT silently dropped).
+func (c *UserClient) EnqueueMessage(msg *messages.GlideMessage) error {
 	if atomic.LoadInt32(&c.state) == stateClosed {
-		return errors.New("client has closed")
+		return ErrClientClosed
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			err = errors.New("client has closed")
-		}
-	}()
-	logger.I("EnqueueMessage ID=%s msg=%v", c.info.ID, msg)
+	// Fast-path reject if already fully closed.
+	select {
+	case <-c.done:
+		return ErrClientClosed
+	default:
+	}
 	select {
 	case c.messages <- msg:
 		atomic.AddInt64(&c.queuedMessage, 1)
+		return nil
+	case <-c.done:
+		return ErrClientClosed
 	default:
-		logger.E("msg chan is full, id=%v", c.info.ID)
+		return ErrQueueFull
 	}
-	return nil
 }
 
 // runRead message from client.
 func (c *UserClient) runRead() {
 	defer func() {
-		err := recover()
-		if err != nil {
-			logger.E("read message panic: %v", err)
+		if r := recover(); r != nil {
+			logger.E("read message panic: %v", r)
 			c.Exit()
 		}
 	}()
 
-	readChan, done := messageReader.ReadCh(c.conn)
+	readChan, done := c.d.reader.ReadCh(c.conn)
 	var closeReason string
 	for {
 		select {
@@ -223,62 +291,73 @@ func (c *UserClient) runRead() {
 				closeReason = "closed initiative"
 			}
 			goto STOP
-		case <-c.hbC.C:
+		case <-c.hbC.C():
 			if !c.IsRunning() {
 				goto STOP
 			}
-			atomic.AddInt32(&c.hbLost, 1)
-			if int(atomic.LoadInt32(&c.hbLost)) > c.config.HeartbeatLostLimit {
+			cfg := c.getConfig()
+			lost := atomic.AddInt32(&c.hbLost, 1)
+			if int(lost) > cfg.HeartbeatLostLimit {
 				closeReason = "heartbeat lost"
 				c.Exit()
+				goto STOP
 			}
-			c.hbC.Cancel()
-			c.hbC = tw.After(c.config.ClientHeartbeatDuration)
+			resetTimer(c.hbC, cfg.ClientHeartbeatDuration)
 			_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionHeartbeat, nil))
-		case msg := <-readChan:
-			if msg == nil {
+		case res := <-readChan:
+			if res == nil {
 				closeReason = "readCh closed"
 				c.Exit()
-				continue
+				goto STOP
 			}
-			if msg.err != nil {
-				if messages.IsDecodeError(msg.err) {
-					_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionNotifyError, msg.err.Error()))
+			if res.err != nil {
+				if messages.IsDecodeError(res.err) {
+					_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionNotifyError, res.err.Error()))
+					res.Recycle()
 					continue
 				}
-				closeReason = msg.err.Error()
+				closeReason = res.err.Error()
+				res.Recycle()
 				c.Exit()
-				continue
+				goto STOP
 			}
-			if c.info.ID == "" {
+			info := c.GetInfo()
+			if info.ID == "" {
 				closeReason = "client not logged"
+				res.Recycle()
 				c.Exit()
-				break
+				goto STOP
 			}
 			atomic.StoreInt32(&c.hbLost, 0)
-			c.hbC.Cancel()
-			c.hbC = tw.After(c.config.ClientHeartbeatDuration)
+			cfg := c.getConfig()
+			resetTimer(c.hbC, cfg.ClientHeartbeatDuration)
 
-			if msg.m.GetAction() == messages.ActionHello {
-				c.handleHello(msg.m)
+			if res.m.GetAction() == messages.ActionHello {
+				c.handleHello(res.m)
 			} else {
-				c.msgHandler(c.info, msg.m)
+				c.mu.Lock()
+				h := c.msgHandler
+				c.mu.Unlock()
+				if h != nil {
+					h(&info, res.m)
+				}
 			}
-			msg.Recycle()
+			res.Recycle()
 		}
 	}
 STOP:
 	close(done)
-	c.hbC.Cancel()
+	if c.hbC != nil {
+		c.hbC.Stop()
+	}
 	logger.I("read exit, reason=%s", closeReason)
 }
 
-// runWrite message to client.
+// runWrite message to client. It is the ONLY goroutine writing to the connection.
 func (c *UserClient) runWrite() {
 	defer func() {
-		err := recover()
-		if err != nil {
-			logger.D("write message error, exit client: %v", err)
+		if r := recover(); r != nil {
+			logger.E("write message panic: %v", r)
 			c.Exit()
 		}
 	}()
@@ -287,82 +366,99 @@ func (c *UserClient) runWrite() {
 	for {
 		select {
 		case <-c.closeWriteCh:
-			if closeReason == "" {
-				closeReason = "closed initiative"
+			if c.getConfig().CloseImmediately {
+				if closeReason == "" {
+					closeReason = "closed initiative"
+				}
+				goto STOP
 			}
-			goto STOP
-		case <-c.hbS.C:
+			// Graceful close: drain the remaining queued messages on this same
+			// goroutine (no concurrent writer), then stop.
+			for {
+				select {
+				case m := <-c.messages:
+					if m == nil {
+						goto STOP
+					}
+					if err := c.write2Conn(m); err != nil {
+						closeReason = "write error during drain: " + err.Error()
+						goto STOP
+					}
+				default:
+					if closeReason == "" {
+						closeReason = "closed initiative"
+					}
+					goto STOP
+				}
+			}
+		case <-c.hbS.C():
 			if !c.IsRunning() {
 				closeReason = "client not running"
 				goto STOP
 			}
 			_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionHeartbeat, nil))
-			c.hbS.Cancel()
-			c.hbS = tw.After(c.config.ServerHeartbeatDuration)
+			resetTimer(c.hbS, c.getConfig().ServerHeartbeatDuration)
 		case m := <-c.messages:
 			if m == nil {
-				closeReason = "message is nil, maybe client has closed"
+				closeReason = "message is nil"
 				c.Exit()
-				break
+				goto STOP
 			}
-			c.write2Conn(m)
-			c.hbS.Cancel()
-			c.hbS = tw.After(c.config.ServerHeartbeatDuration)
+			if err := c.write2Conn(m); err != nil {
+				closeReason = "write error: " + err.Error()
+				c.Exit()
+				goto STOP
+			}
+			resetTimer(c.hbS, c.getConfig().ServerHeartbeatDuration)
 		}
 	}
 STOP:
-	c.hbS.Cancel()
-	logger.D("write exit, addr=%s, reason:%s", c.info.CliAddr, closeReason)
+	if c.hbS != nil {
+		c.hbS.Stop()
+	}
+	c.close()
+	logger.D("write exit, addr=%s, reason:%s", c.GetInfo().CliAddr, closeReason)
 }
 
-// Exit client, note: exit client will not close conn right now, but will close when message chan is empty.
-// It's close read right now, and close write2Conn when all message in queue is sent.
+// Exit client. It closes read immediately; for graceful close the write side
+// drains the queued messages before closing the connection, for CloseImmediately
+// the connection is closed right away and queued messages are discarded.
 func (c *UserClient) Exit() {
 	if !atomic.CompareAndSwapInt32(&c.state, stateRunning, stateClosed) {
 		return
 	}
 
-	id := c.info.ID
+	id := c.GetInfo().ID
 	// exit by client self, remove client from manager
-	if c.mgr != nil && id != "" {
-		_ = c.mgr.ExitClient(id)
+	c.mu.Lock()
+	mgr := c.mgr
+	c.mgr = nil
+	c.mu.Unlock()
+	if mgr != nil && id != "" {
+		_ = mgr.ExitClient(id)
 	}
 	c.SetID("")
-	c.mgr = nil
 	c.stopReadWrite()
 
-	if c.config.CloseImmediately {
+	if c.getConfig().CloseImmediately {
 		// dropping all message in queue and close connection immediately
 		c.close()
-	} else {
-		// close connection when all message in queue is sent
-		go func() {
-			for {
-				select {
-				case m := <-c.messages:
-					c.write2Conn(m)
-				default:
-					goto END
-				}
-			}
-		END:
-			c.close()
-		}()
 	}
+	// otherwise runWrite drains the queue and calls close() when done.
 }
 
+// Run starts the client read/write loops. It is single-use: calling it more than
+// once (or after Exit) is a no-op. It does not block.
 func (c *UserClient) Run() {
-	logger.I("new client running addr:%s id:%s", c.conn.GetConnInfo().Addr, c.info.ID)
+	if !atomic.CompareAndSwapInt32(&c.state, stateInit, stateRunning) {
+		return
+	}
+	logger.I("new client running addr:%s id:%s", c.conn.GetConnInfo().Addr, c.GetInfo().ID)
 
-	c.messages = make(chan *messages.GlideMessage, 100)
-	c.closeReadCh = make(chan struct{})
-	c.closeWriteCh = make(chan struct{})
-	c.closeWriteOnce = sync.Once{}
-	c.closeReadOnce = sync.Once{}
-	c.closeOnce = sync.Once{}
+	cfg := c.getConfig()
+	c.hbC = c.d.clock.NewTimer(cfg.ClientHeartbeatDuration)
+	c.hbS = c.d.clock.NewTimer(cfg.ServerHeartbeatDuration)
 	atomic.StoreInt32(&c.hbLost, 0)
-
-	atomic.StoreInt32(&c.state, stateRunning)
 
 	go c.runRead()
 	go c.runWrite()
@@ -372,27 +468,31 @@ func (c *UserClient) isClosed() bool {
 	return atomic.LoadInt32(&c.state) == stateClosed
 }
 
+// close closes done and the underlying connection exactly once. The messages
+// channel is intentionally never closed, so EnqueueMessage can never panic.
 func (c *UserClient) close() {
 	c.closeOnce.Do(func() {
-		close(c.messages)
+		close(c.done)
 		_ = c.conn.Close()
 	})
 }
 
-func (c *UserClient) write2Conn(m *messages.GlideMessage) {
-	b, err := codec.Encode(m)
+// write2Conn writes a message to the connection. It returns the write error (if
+// any) so the caller can decide to exit; encoding errors drop the message but are
+// not treated as connection failures.
+func (c *UserClient) write2Conn(m *messages.GlideMessage) error {
+	atomic.AddInt64(&c.queuedMessage, -1)
+	b, err := c.d.codec.Encode(m)
 	if err != nil {
-		logger.E("serialize output message", err)
-		return
+		logger.E("serialize output message: %v", err)
+		return nil
 	}
 	err = c.conn.Write(b)
-	atomic.AddInt64(&c.queuedMessage, -1)
 	if err != nil {
 		logger.D("runWrite error: %s", err.Error())
-		c.closeWriteOnce.Do(func() {
-			close(c.closeWriteCh)
-		})
+		return err
 	}
+	return nil
 }
 
 func (c *UserClient) stopReadWrite() {
@@ -408,8 +508,10 @@ func (c *UserClient) handleHello(m *messages.GlideMessage) {
 	hello := messages.Hello{}
 	err := m.Data.Deserialize(&hello)
 	if err != nil {
-		_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionNotifyError, "invalid handleHello message"))
-	} else {
-		c.info.Version = hello.ClientVersion
+		_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionNotifyError, "invalid hello message"))
+		return
 	}
+	c.mu.Lock()
+	c.info.Version = hello.ClientVersion
+	c.mu.Unlock()
 }

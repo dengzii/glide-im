@@ -1,11 +1,13 @@
 package gate
 
 import (
-	"github.com/glide-im/glide/pkg/messages"
+	"errors"
 	"strings"
+
+	"github.com/glide-im/glide/pkg/messages"
 )
 
-var (
+const (
 	ClientTypeRobot = 1
 	ClientTypeUser  = 2
 )
@@ -35,27 +37,30 @@ func NewID(gate string, uid string, device string) ID {
 }
 
 // Device returns the device type of the client, if the client device type is not set, it returns "".
-func (i *ID) Device() string {
+func (i ID) Device() string {
 	return i.getPart(2)
 }
 
 // UID returns the user id of the client, if the client is temporary, it returns "".
-func (i *ID) UID() string {
+func (i ID) UID() string {
 	return i.getPart(1)
 }
 
 // Gateway returns the gateway id of the client, if not set, it returns an empty string.
-func (i *ID) Gateway() string {
+func (i ID) Gateway() string {
 	return i.getPart(0)
 }
 
-// SetGateway sets the gateway part of the ID.
+// SetGateway sets the gateway part of the ID. It reports whether the ID changed.
+// The gateway part is compared exactly (not by string prefix), so gateways whose
+// names share a prefix are still replaced correctly, and an empty gateway clears
+// the part.
 func (i *ID) SetGateway(gateway string) bool {
-	if strings.HasPrefix(string(*i), gateway) {
-		return false
-	}
 	s := strings.Split(string(*i), idSeparator)
 	if len(s) != 3 {
+		return false
+	}
+	if s[0] == gateway {
 		return false
 	}
 	s[0] = gateway
@@ -63,13 +68,14 @@ func (i *ID) SetGateway(gateway string) bool {
 	return true
 }
 
-// SetDevice sets the device type of the client.
+// SetDevice sets the device type of the client. It reports whether the ID changed.
+// The device part is compared exactly (not by string suffix).
 func (i *ID) SetDevice(device string) bool {
-	if strings.HasSuffix(string(*i), device) {
-		return false
-	}
 	s := strings.Split(string(*i), idSeparator)
 	if len(s) != 3 {
+		return false
+	}
+	if s[2] == device {
 		return false
 	}
 	s[2] = device
@@ -78,17 +84,20 @@ func (i *ID) SetDevice(device string) bool {
 }
 
 // IsTemp returns true if the ID is a temporary.
-func (i *ID) IsTemp() bool {
+func (i ID) IsTemp() bool {
 	return strings.HasPrefix(i.getPart(1), tempIdPrefix)
 }
 
-func (i *ID) Equals(other ID) bool {
-	return i.UID()+i.Device() == other.UID()+other.Device()
+// Equals reports whether two IDs refer to the same user on the same device.
+// The parts are compared separately to avoid concatenation collisions
+// (e.g. uid="ab",device="c" vs uid="a",device="bc").
+func (i ID) Equals(other ID) bool {
+	return i.UID() == other.UID() && i.Device() == other.Device()
 }
 
-func (i *ID) getPart(index int) string {
-	s := strings.Split(string(*i), idSeparator)
-	if index >= len(s) {
+func (i ID) getPart(index int) string {
+	s := strings.Split(string(i), idSeparator)
+	if index < 0 || index >= len(s) {
 		return ""
 	}
 	return s[index]
@@ -203,6 +212,14 @@ type ClientAuthCredentials struct {
 }
 
 func (a *ClientAuthCredentials) validate() error {
-
+	if a == nil {
+		return errors.New("nil credentials")
+	}
+	if a.UserID == "" {
+		return errors.New("empty user id")
+	}
+	if a.Timestamp <= 0 {
+		return errors.New("invalid timestamp")
+	}
 	return nil
 }

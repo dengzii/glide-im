@@ -29,12 +29,15 @@ func main() {
 		panic(err)
 	}
 
-	gateway := gate.NewWebsocketServer(
+	gateway, err := gate.NewWebsocketServer(
 		config.WsServer.ID,
 		config.WsServer.Addr,
 		config.WsServer.Port,
 		config.Common.SecretKey,
 	)
+	if err != nil {
+		panic(err)
+	}
 
 	var cStore store.MessageStore = &message_store_db.IdleChatMessageStore{}
 	var sStore store.SubscriptionStore = &message_store_db.IdleSubscriptionStore{}

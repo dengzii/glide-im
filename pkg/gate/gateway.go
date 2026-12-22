@@ -1,14 +1,14 @@
 package gate
 
 import (
+	"context"
 	"errors"
+	"sync"
+	"time"
+
 	"github.com/glide-im/glide/pkg/conn"
 	"github.com/glide-im/glide/pkg/logger"
 	"github.com/glide-im/glide/pkg/messages"
-	"github.com/panjf2000/ants/v2"
-	"log"
-	"sync"
-	"time"
 )
 
 // Gateway is the basic and common interface for all gate implementations.
@@ -61,8 +61,15 @@ type Options struct {
 	ID string
 	// SecretKey is the secret key used to encrypt and decrypt authentication token.
 	SecretKey string
-	// MaxMessageConcurrency is the max message concurrency.
+	// MaxMessageConcurrency is deprecated and no longer used: messages are enqueued
+	// directly to each client's ordered queue. Kept for API compatibility.
 	MaxMessageConcurrency int
+
+	// Optional collaborators for dependency injection (mainly for tests).
+	// Nil fields fall back to production defaults.
+	Clock  Clock
+	Codec  messages.Codec
+	Reader MessageReader
 }
 
 var _ DefaultGateway = (*Impl)(nil)
@@ -74,37 +81,30 @@ type Impl struct {
 	clients map[ID]Client
 	mu      sync.RWMutex
 
-	// msgHandler client message handler
+	// msgHandler client message handler, guarded by mu
 	msgHandler MessageHandler
 
 	authenticator *Authenticator
 
-	// pool of ants, used to process messages concurrently.
-	pool *ants.Pool
+	// d holds the injected collaborators used when creating clients.
+	d deps
 }
 
 func NewServer(options *Options) (*Impl, error) {
-
-	ret := new(Impl)
-	ret.clients = map[ID]Client{}
-	ret.mu = sync.RWMutex{}
-	ret.id = options.ID
-
+	if options == nil {
+		return nil, errors.New("gate: nil options")
+	}
+	d := deps{reader: options.Reader, codec: options.Codec, clock: options.Clock}.withDefaults()
+	ret := &Impl{
+		id:      options.ID,
+		clients: map[ID]Client{},
+		d:       d,
+	}
 	if options.SecretKey != "" {
 		ret.authenticator = NewAuthenticator(ret, options.SecretKey)
+		ret.authenticator.clock = d.clock
+		ret.authenticator.tempID = d.tempID
 	}
-
-	pool, err := ants.NewPool(options.MaxMessageConcurrency,
-		ants.WithNonblocking(true),
-		ants.WithPanicHandler(func(i interface{}) {
-			log.Printf("panic: %v", i)
-		}),
-		ants.WithPreAlloc(false),
-	)
-	if err != nil {
-		return nil, err
-	}
-	ret.pool = pool
 	return ret, nil
 }
 
@@ -128,138 +128,172 @@ func (c *Impl) GetAll() map[ID]Info {
 }
 
 func (c *Impl) SetMessageHandler(h MessageHandler) {
+	c.mu.Lock()
 	c.msgHandler = h
+	c.mu.Unlock()
+}
+
+// notify invokes the message handler outside of any gateway lock, so the handler
+// may safely call back into the gateway (EnqueueMessage/GetClient/...) without
+// deadlocking on the non-reentrant RWMutex.
+func (c *Impl) notify(info *Info, msg *messages.GlideMessage) {
+	c.mu.RLock()
+	h := c.msgHandler
+	c.mu.RUnlock()
+	if h != nil {
+		h(info, msg)
+	}
 }
 
 func (c *Impl) UpdateClient(id ID, info *ClientSecrets) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	id.SetGateway(c.id)
 
+	c.mu.RLock()
 	cli, ok := c.clients[id]
+	c.mu.RUnlock()
 	if !ok || cli == nil {
-		return errors.New(errClientNotExist)
+		return ErrClientNotExist
 	}
 
 	dc, ok := cli.(DefaultClient)
-	if ok {
-		credentials := dc.GetCredentials()
-		credentials.Secrets = info
-		dc.SetCredentials(credentials)
-		logger.D("gateway", "update client %s, %v", id, info.MessageDeliverSecret)
+	if !ok {
+		return errors.New("gate: client does not support credentials")
 	}
-
+	credentials := dc.GetCredentials()
+	if credentials == nil {
+		return ErrClientNotAuthenticated
+	}
+	// copy-on-write: never mutate the shared credentials object in place.
+	newCred := *credentials
+	if info != nil {
+		secrets := *info
+		newCred.Secrets = &secrets
+	}
+	dc.SetCredentials(&newCred)
+	logger.D("gateway", "update client %s secrets", id)
 	return nil
 }
 
 func (c *Impl) AddClient(cs Client) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	id := cs.GetInfo().ID
 	id.SetGateway(c.id)
 
-	dc, ok := cs.(DefaultClient)
-	if ok {
+	if dc, ok := cs.(DefaultClient); ok {
 		dc.AddMessageInterceptor(c.interceptClientMessage)
 	}
-
-	c.clients[id] = cs
 	info := cs.GetInfo()
-	c.msgHandler(&info, messages.NewMessage(0, messages.ActionInternalOnline, id))
+
+	c.mu.Lock()
+	old := c.clients[id]
+	c.clients[id] = cs
+	c.mu.Unlock()
+
+	// Defensive: if a client with the same ID already exists, detach and exit the
+	// old connection instead of silently leaking it. Clearing its ID first keeps
+	// old.Exit from removing the newly added client by ID.
+	if old != nil && old != cs {
+		oldInfo := old.GetInfo()
+		logger.W("gateway", "duplicate client id %s, replacing old connection", id)
+		old.SetID("")
+		old.Exit()
+		c.notify(&oldInfo, messages.NewMessage(0, messages.ActionInternalOffline, id))
+	}
+
+	c.notify(&info, messages.NewMessage(0, messages.ActionInternalOnline, id))
 }
 
 // SetClientID replace the oldID with newID of the client.
-// If the oldID is not exist, return errClientNotExist.
-// If the newID is existed, return errClientAlreadyExist.
+// If the oldID is not exist, return ErrClientNotExist.
+// If the newID is existed, return ErrClientAlreadyExist.
 func (c *Impl) SetClientID(oldID, newID ID) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	oldID.SetGateway(c.id)
 	newID.SetGateway(c.id)
 
+	c.mu.Lock()
 	cli, ok := c.clients[oldID]
 	if !ok || cli == nil {
-		return errors.New(errClientNotExist)
+		c.mu.Unlock()
+		return ErrClientNotExist
 	}
-	cliLogged, exist := c.clients[newID]
-	if exist && cliLogged != nil {
-		return errors.New(errClientAlreadyExist)
+	if cliLogged, exist := c.clients[newID]; exist && cliLogged != nil {
+		c.mu.Unlock()
+		return ErrClientAlreadyExist
 	}
 
 	oldInfo := cli.GetInfo()
 	cli.SetID(newID)
 	newInfo := cli.GetInfo()
 	delete(c.clients, oldID)
-	c.msgHandler(&oldInfo, messages.NewMessage(0, messages.ActionInternalOffline, oldID))
-	c.msgHandler(&newInfo, messages.NewMessage(0, messages.ActionInternalOnline, newID))
-
+	// Insert the new ID before notifying, so there is no window where the client
+	// is unreachable under its new ID.
 	c.clients[newID] = cli
+	c.mu.Unlock()
+
+	c.notify(&oldInfo, messages.NewMessage(0, messages.ActionInternalOffline, oldID))
+	c.notify(&newInfo, messages.NewMessage(0, messages.ActionInternalOnline, newID))
 	return nil
 }
 
 // ExitClient close the client with the specified id.
-// If the client is not exist, return errClientNotExist.
+// If the client is not exist, return ErrClientNotExist.
 func (c *Impl) ExitClient(id ID) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	id.SetGateway(c.id)
 
+	c.mu.Lock()
 	cli, ok := c.clients[id]
 	if !ok || cli == nil {
-		return errors.New(errClientNotExist)
+		c.mu.Unlock()
+		return ErrClientNotExist
 	}
-
 	info := cli.GetInfo()
-	cli.SetID("")
 	delete(c.clients, id)
-	c.msgHandler(&info, messages.NewMessage(0, messages.ActionInternalOffline, id))
-	cli.Exit()
+	c.mu.Unlock()
 
+	// Clear the ID before Exit so the client's self-exit does not call back into
+	// ExitClient for the same ID.
+	cli.SetID("")
+	c.notify(&info, messages.NewMessage(0, messages.ActionInternalOffline, id))
+	cli.Exit()
 	return nil
 }
 
 // EnqueueMessage to the client with the specified id.
+// Messages are enqueued directly to the client's ordered queue (no worker pool),
+// preserving per-client FIFO ordering.
 func (c *Impl) EnqueueMessage(id ID, msg *messages.GlideMessage) error {
+	id.SetGateway(c.id)
 
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	id.SetGateway(c.id)
 	cli, ok := c.clients[id]
+	c.mu.RUnlock()
 	if !ok || cli == nil {
-		return errors.New(errClientNotExist)
+		return ErrClientNotExist
 	}
-
-	return c.enqueueMessage(cli, msg)
+	return cli.EnqueueMessage(msg)
 }
 
 func (c *Impl) interceptClientMessage(dc DefaultClient, m *messages.GlideMessage) bool {
-
-	if m.Action == messages.ActionAuthenticate {
-		if c.authenticator != nil {
-			return c.authenticator.ClientAuthMessageInterceptor(dc, m)
-		}
+	if c.authenticator == nil {
+		return false
 	}
-
+	if m.Action == messages.ActionAuthenticate {
+		return c.authenticator.ClientAuthMessageInterceptor(dc, m)
+	}
 	return c.authenticator.MessageInterceptor(dc, m)
 }
 
-func (c *Impl) enqueueMessage(cli Client, msg *messages.GlideMessage) error {
-	if !cli.IsRunning() {
-		return errors.New(errClientClosed)
+// Shutdown exits all connected clients gracefully.
+func (c *Impl) Shutdown() {
+	for id := range c.GetAll() {
+		_ = c.ExitClient(id)
 	}
-	err := c.pool.Submit(func() {
-		_ = cli.EnqueueMessage(msg)
-	})
-	if err != nil {
-		return errors.New("enqueue message to client failed")
-	}
-	return nil
 }
+
+const (
+	wsReadTimeout       = time.Minute * 3
+	wsWriteTimeout      = time.Minute * 3
+	wsHeartbeatInterval = time.Second * 30
+)
 
 type WebsocketGatewayServer struct {
 	gateId    string
@@ -268,26 +302,29 @@ type WebsocketGatewayServer struct {
 	server    conn.Server
 	decorator DefaultGateway
 	h         MessageHandler
+	d         deps
 }
 
-func NewWebsocketServer(gateId string, addr string, port int, secretKey string) *WebsocketGatewayServer {
-	srv := WebsocketGatewayServer{}
-	srv.decorator, _ = NewServer(
-		&Options{
-			ID:                    gateId,
-			MaxMessageConcurrency: 30_0000,
-			SecretKey:             secretKey,
-		},
-	)
-	srv.addr = addr
-	srv.port = port
-	srv.gateId = gateId
-	options := &conn.WsServerOptions{
-		ReadTimeout:  time.Minute * 3,
-		WriteTimeout: time.Minute * 3,
+func NewWebsocketServer(gateId string, addr string, port int, secretKey string) (*WebsocketGatewayServer, error) {
+	decorator, err := NewServer(&Options{
+		ID:        gateId,
+		SecretKey: secretKey,
+	})
+	if err != nil {
+		return nil, err
 	}
-	srv.server = conn.NewWsServer(options)
-	return &srv
+	srv := &WebsocketGatewayServer{
+		gateId:    gateId,
+		addr:      addr,
+		port:      port,
+		decorator: decorator,
+		d:         decorator.d,
+		server: conn.NewWsServer(&conn.WsServerOptions{
+			ReadTimeout:  wsReadTimeout,
+			WriteTimeout: wsWriteTimeout,
+		}),
+	}
+	return srv, nil
 }
 
 func (w *WebsocketGatewayServer) SetMessageHandler(h MessageHandler) {
@@ -297,30 +334,30 @@ func (w *WebsocketGatewayServer) SetMessageHandler(h MessageHandler) {
 
 func (w *WebsocketGatewayServer) HandleConnection(c conn.Connection) ID {
 	// 获取一个临时 uid 标识这个连接
-	id, err := GenTempID(w.gateId)
+	id, err := w.d.tempID(w.gateId)
 	if err != nil {
 		logger.E("[gateway] gen temp id error: %v", err)
+		_ = c.Close()
 		return ""
 	}
-	ret := NewClientWithConfig(c, w, w.h, &ClientConfig{
-		HeartbeatLostLimit:      3,
-		ClientHeartbeatDuration: time.Second * 30,
-		ServerHeartbeatDuration: time.Second * 30,
+	ret := newClientWithDeps(c, w, w.h, &ClientConfig{
+		HeartbeatLostLimit:      defaultHeartbeatLostLimit,
+		ClientHeartbeatDuration: wsHeartbeatInterval,
+		ServerHeartbeatDuration: wsHeartbeatInterval,
 		CloseImmediately:        false,
-	})
+	}, w.d)
 	ret.SetID(id)
 	w.decorator.AddClient(ret)
 
-	// 开始处理连接的消息
-	ret.Run()
-
 	hello := messages.ServerHello{
 		TempID:            id.UID(),
-		HeartbeatInterval: 30,
+		HeartbeatInterval: int(wsHeartbeatInterval.Seconds()),
 	}
+	// Enqueue hello before Run so it is the first message written to the client.
+	_ = ret.EnqueueMessage(messages.NewMessage(0, messages.ActionHello, hello))
 
-	m := messages.NewMessage(0, messages.ActionHello, hello)
-	_ = ret.EnqueueMessage(m)
+	// 开始处理连接的消息
+	ret.Run()
 
 	return id
 }
@@ -330,6 +367,17 @@ func (w *WebsocketGatewayServer) Run() error {
 		w.HandleConnection(conn)
 	})
 	return w.server.Run(w.addr, w.port)
+}
+
+// Shutdown gracefully exits all clients and stops the underlying server.
+func (w *WebsocketGatewayServer) Shutdown(ctx context.Context) error {
+	if s, ok := w.decorator.(interface{ Shutdown() }); ok {
+		s.Shutdown()
+	}
+	if s, ok := w.server.(interface{ Shutdown(context.Context) error }); ok {
+		return s.Shutdown(ctx)
+	}
+	return nil
 }
 
 func (w *WebsocketGatewayServer) GetClient(id ID) Client {
