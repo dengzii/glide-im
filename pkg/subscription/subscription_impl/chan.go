@@ -9,7 +9,6 @@ import (
 	"github.com/glide-im/glide/pkg/messages"
 	"github.com/glide-im/glide/pkg/store"
 	"github.com/glide-im/glide/pkg/subscription"
-	"github.com/glide-im/glide/pkg/timingwheel"
 	errors2 "github.com/pkg/errors"
 	"reflect"
 	"sync"
@@ -23,8 +22,6 @@ const (
 	errChannelMuted          = "channel is muted"
 	errChannelBlocked        = "channel is blocked"
 )
-
-var tw = timingwheel.NewTimingWheel(time.Second, 3, 20)
 
 // messageQueueTimeout channel message push queue idle timeout.
 const messageQueueTimeout = time.Second * 10
@@ -52,33 +49,39 @@ func getSubscriberOptions(i interface{}) (*SubscriberOptions, error) {
 }
 
 type SubscriberInfo struct {
-	Perm Permission
+	// perm holds Permission bits, accessed atomically: the queue goroutine reads
+	// it (canRead/...) while Subscribe may update it concurrently.
+	perm int64
+}
+
+func (i *SubscriberInfo) permission() Permission {
+	return Permission(atomic.LoadInt64(&i.perm))
 }
 
 func (i *SubscriberInfo) canRead() bool {
-	return i.Perm.allows(MaskPermRead)
+	return i.permission().allows(MaskPermRead)
 }
 
 func (i *SubscriberInfo) canWrite() bool {
-	return i.Perm.allows(MaskPermWrite)
+	return i.permission().allows(MaskPermWrite)
 }
 
 func (i *SubscriberInfo) isSystem() bool {
-	return i.Perm.allows(MaskPermSystem)
+	return i.permission().allows(MaskPermSystem)
 }
 
 func (i *SubscriberInfo) isAdmin() bool {
-	return i.Perm.allows(MaskPermAdmin)
+	return i.permission().allows(MaskPermAdmin)
 }
 
 func (i *SubscriberInfo) update(options *SubscriberOptions) error {
-	i.Perm = options.Perm
+	atomic.StoreInt64(&i.perm, int64(options.Perm))
 	return nil
 }
 
 func NewSubscriberInfo(so *SubscriberOptions) *SubscriberInfo {
 	return &SubscriberInfo{
-		Perm: so.Perm,
+		perm: int64(so.Perm),
 	}
 }
 
@@ -93,7 +96,7 @@ type Channel struct {
 	queueRunning int32
 	queued       int32
 
-	sleepTimer *timingwheel.Task
+	sleepTimer *time.Timer
 
 	activeAt    time.Time
 	mu          *sync.RWMutex
@@ -111,7 +114,7 @@ func NewChannel(chanID subscription.ChanID, gate gate.DefaultGateway,
 	ret := &Channel{
 		id:          chanID,
 		messages:    make(chan *PublishMessage, 100),
-		sleepTimer:  tw.After(messageQueueTimeout),
+		sleepTimer:  time.NewTimer(messageQueueTimeout),
 		mu:          &sync.RWMutex{},
 		subscribers: map[subscription.SubscriberID]*SubscriberInfo{},
 		info:        &subscription.ChanInfo{},
@@ -264,8 +267,8 @@ func (g *Channel) Close() error {
 	close(g.messages)
 	g.subscribers = map[subscription.SubscriberID]*SubscriberInfo{}
 
-	if g.queued > 0 {
-		logger.D("chan %s closed, %d messages dropped", g.id, g.queued)
+	if q := atomic.LoadInt32(&g.queued); q > 0 {
+		logger.D("chan %s closed, %d messages dropped", g.id, q)
 	}
 	return nil
 }
@@ -341,16 +344,22 @@ func (g *Channel) checkMsgQueue() error {
 			}
 		}()
 
-		g.sleepTimer = tw.After(messageQueueTimeout)
+		// (Re)arm the idle timer, draining any pending fire from construction.
+		if !g.sleepTimer.Stop() {
+			select {
+			case <-g.sleepTimer.C:
+			default:
+			}
+		}
+		g.sleepTimer.Reset(messageQueueTimeout)
 		for {
 			select {
 			case <-g.sleepTimer.C:
-				g.sleepTimer.Cancel()
 				if g.activeAt.Add(messageQueueTimeout).Before(time.Now()) {
 					goto REST
-				} else {
-					g.sleepTimer = tw.After(messageQueueTimeout)
 				}
+				// C was drained by the receive above, so Reset is safe.
+				g.sleepTimer.Reset(messageQueueTimeout)
 			case m := <-g.messages:
 				if m == nil {
 					goto REST
@@ -361,6 +370,7 @@ func (g *Channel) checkMsgQueue() error {
 			}
 		}
 	REST:
+		g.sleepTimer.Stop()
 		dropped := 0
 		if atomic.LoadInt32(&g.queued) > 0 {
 			for {

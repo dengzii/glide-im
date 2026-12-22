@@ -174,7 +174,7 @@ func TestChannel_SubscribeUpdate(t *testing.T) {
 	assert.NoError(t, err)
 	err = channel.Subscribe("sb_test", &SubscriberOptions{Perm: PermNone})
 	assert.NoError(t, err)
-	assert.Equal(t, channel.subscribers["sb_test"].Perm, PermNone)
+	assert.Equal(t, channel.subscribers["sb_test"].permission(), PermNone)
 }
 
 func TestChannel_Unsubscribe(t *testing.T) {
