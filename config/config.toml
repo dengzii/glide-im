@@ -3,6 +3,11 @@ StoreMessageHistory = false # 是否保存消息到数据库
 StoreOfflineMessage = false # 是否保存离线消息(用户不在线时保存, 上线后推送并删除)
 SecretKey = "secret_key" # 服务秘钥
 
+[Metrics] # Prometheus
+Enabled = true
+Addr = "127.0.0.1"
+Port = 9090
+
 [WsServer]  # WebSocket 服务配置
 Addr = "0.0.0.0"
 Port = 8083

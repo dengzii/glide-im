@@ -10,6 +10,7 @@ import (
 	"github.com/glide-im/glide/pkg/logger"
 	"github.com/glide-im/glide/pkg/messages"
 	"github.com/glide-im/glide/pkg/messaging"
+	"github.com/glide-im/glide/pkg/metrics"
 	"github.com/glide-im/glide/pkg/rpc"
 	"github.com/glide-im/glide/pkg/store"
 	"github.com/glide-im/glide/pkg/subscription/subscription_impl"
@@ -18,6 +19,15 @@ import (
 func main() {
 
 	config.MustLoad()
+
+	if config.Metrics.Enabled {
+		go func() {
+			logger.I("metrics listening on http://%s:%d/metrics", config.Metrics.Addr, config.Metrics.Port)
+			if err := metrics.ListenAndServe(config.Metrics.Addr, config.Metrics.Port); err != nil {
+				logger.E("metrics server error: %v", err)
+			}
+		}()
+	}
 
 	err := db.Init(nil, &db.RedisConfig{
 		Host:     config.Redis.Host,
@@ -41,6 +51,7 @@ func main() {
 
 	var cStore store.MessageStore = &message_store_db.IdleChatMessageStore{}
 	var sStore store.SubscriptionStore = &message_store_db.IdleSubscriptionStore{}
+	storeBackend := "idle"
 
 	if config.Common.StoreMessageHistory {
 		if config.Kafka != nil && len(config.Kafka.Address) != 0 {
@@ -50,6 +61,7 @@ func main() {
 			}
 			cStore = producer
 			sStore = producer
+			storeBackend = "kafka"
 			logger.D("Kafka is configured, all message will push to kafka: %v", config.Kafka.Address)
 		} else {
 			dbStore, err := message_store_db.New(config.MySql)
@@ -58,11 +70,14 @@ func main() {
 			}
 			cStore = dbStore
 			sStore = &message_store_db.SubscriptionMessageStore{}
+			storeBackend = "mysql"
 		}
 
 	} else {
 		logger.D("Common.StoreMessageHistory is false, message history will not be stored")
 	}
+	cStore = store.InstrumentMessageStore(storeBackend, cStore)
+	sStore = store.InstrumentSubscriptionStore(storeBackend, sStore)
 
 	handler, err := messaging.NewHandlerWithOptions(gateway, &messaging.MessageHandlerOptions{
 		MessageStore:           cStore,

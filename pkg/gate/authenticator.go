@@ -19,6 +19,7 @@ import (
 	"github.com/glide-im/glide/pkg/hash"
 	"github.com/glide-im/glide/pkg/logger"
 	"github.com/glide-im/glide/pkg/messages"
+	"github.com/glide-im/glide/pkg/metrics"
 )
 
 // Credential validity policy. MaxAge bounds how old a credential may be;
@@ -373,8 +374,26 @@ func (a *Authenticator) ClientAuthMessageInterceptor(dc DefaultClient, msg *mess
 		return false
 	}
 	intercept = true
+	started := time.Now()
+	wasTemporary := dc.GetInfo().ID.IsTemp()
 
 	errMsg := a.authenticate(dc, msg)
+	result := "success"
+	switch errMsg {
+	case "":
+		if wasTemporary {
+			metrics.ConnectionAuthenticated()
+		}
+	case "invalid authenticate message":
+		result = "invalid_message"
+	case "credential expired":
+		result = "expired"
+	case "credential replay":
+		result = "replay"
+	default:
+		result = "failed"
+	}
+	metrics.ObserveAuthentication(result, time.Since(started))
 	if errMsg != "" {
 		_ = a.gateway.EnqueueMessage(dc.GetInfo().ID, messages.NewMessage(msg.GetSeq(), messages.ActionNotifyError, errMsg))
 	} else {
@@ -489,6 +508,7 @@ func (a *Authenticator) updateClient(dc DefaultClient, authCredentials *ClientAu
 			DeviceId:   authCredentials.DeviceID,
 		})
 		_ = a.gateway.EnqueueMessage(tempID, kickOut)
+		metrics.Kickout()
 		_ = a.gateway.ExitClient(tempID)
 		if err = a.gateway.SetClientID(oldID, newID); err != nil {
 			return "", err

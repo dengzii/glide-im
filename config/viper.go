@@ -9,6 +9,7 @@ var (
 	IMService *IMRpcServerConf
 	Redis     *RedisConf
 	Kafka     *KafkaConf
+	Metrics   *MetricsConf
 )
 
 type CommonConf struct {
@@ -27,6 +28,12 @@ type WsServerConf struct {
 type ApiHttpConf struct {
 	Addr string
 	Port int
+}
+
+type MetricsConf struct {
+	Enabled bool
+	Addr    string
+	Port    int
 }
 
 type IMRpcServerConf struct {
@@ -78,6 +85,7 @@ func MustLoad() {
 		IMRpcServer *IMRpcServerConf
 		CommonConf  *CommonConf
 		Kafka       *KafkaConf
+		Metrics     *MetricsConf
 	}{}
 
 	err = viper.Unmarshal(&c)
@@ -90,6 +98,16 @@ func MustLoad() {
 	Common = c.CommonConf
 	Redis = c.Redis
 	Kafka = c.Kafka
+	Metrics = c.Metrics
+	if Metrics == nil {
+		Metrics = &MetricsConf{Enabled: true}
+	}
+	if Metrics.Addr == "" {
+		Metrics.Addr = "127.0.0.1"
+	}
+	if Metrics.Port == 0 {
+		Metrics.Port = 9090
+	}
 
 	if Common == nil {
 		panic("CommonConf is nil")

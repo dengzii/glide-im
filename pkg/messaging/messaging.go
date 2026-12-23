@@ -2,9 +2,12 @@ package messaging
 
 import (
 	"errors"
+	"time"
+
 	"github.com/glide-im/glide/pkg/gate"
 	"github.com/glide-im/glide/pkg/logger"
 	"github.com/glide-im/glide/pkg/messages"
+	"github.com/glide-im/glide/pkg/metrics"
 	"github.com/glide-im/glide/pkg/subscription"
 	"github.com/panjf2000/ants/v2"
 )
@@ -177,16 +180,25 @@ func (d *MessageInterfaceImpl) Handle(cInfo *gate.Info, msg *messages.GlideMessa
 	}
 	logger.D("handle message: %s", msg)
 	err := d.execPool.Submit(func() {
+		started := time.Now()
+		result := "panic"
+		defer func() {
+			metrics.ObserveHandler(msg.Action, result, time.Since(started))
+		}()
 		handled := d.hc.handle(d, cInfo, msg)
 		if !handled {
+			result = "unhandled"
 			if !msg.GetAction().IsInternal() {
 				r := messages.NewMessage(msg.GetSeq(), messages.ActionNotifyUnknownAction, msg.GetAction())
 				_ = d.gate.EnqueueMessage(cInfo.ID, r)
 			}
 			logger.W("action is not handled: %s", msg.GetAction())
+			return
 		}
+		result = "success"
 	})
 	if err != nil {
+		metrics.WorkerPoolRejected()
 		d.OnHandleMessageError(cInfo, msg, err)
 		return err
 	}
@@ -218,6 +230,7 @@ func (d *MessageInterfaceImpl) GetGroupInterface() subscription.Interface {
 }
 
 func (d *MessageInterfaceImpl) OnHandleMessageError(cInfo *gate.Info, msg *messages.GlideMessage, err error) {
+	metrics.HandlerError(msg.Action)
 	if d.notifyOnSrvErr {
 		_ = d.gate.EnqueueMessage(cInfo.ID, messages.NewMessage(-1, messages.ActionNotifyError, err.Error()))
 	}

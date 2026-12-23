@@ -8,6 +8,7 @@ import (
 	"github.com/glide-im/glide/pkg/conn"
 	"github.com/glide-im/glide/pkg/logger"
 	"github.com/glide-im/glide/pkg/messages"
+	"github.com/glide-im/glide/pkg/metrics"
 )
 
 const (
@@ -254,21 +255,26 @@ func (c *UserClient) IsRunning() bool {
 // outbound buffer is full (the message is NOT silently dropped).
 func (c *UserClient) EnqueueMessage(msg *messages.GlideMessage) error {
 	if atomic.LoadInt32(&c.state) == stateClosed {
+		metrics.OutboundQueueClosed()
 		return ErrClientClosed
 	}
 	// Fast-path reject if already fully closed.
 	select {
 	case <-c.done:
+		metrics.OutboundQueueClosed()
 		return ErrClientClosed
 	default:
 	}
 	select {
 	case c.messages <- msg:
 		atomic.AddInt64(&c.queuedMessage, 1)
+		metrics.OutboundEnqueued()
 		return nil
 	case <-c.done:
+		metrics.OutboundQueueClosed()
 		return ErrClientClosed
 	default:
+		metrics.OutboundQueueFull()
 		return ErrQueueFull
 	}
 }
@@ -298,6 +304,7 @@ func (c *UserClient) runRead() {
 			cfg := c.getConfig()
 			lost := atomic.AddInt32(&c.hbLost, 1)
 			if int(lost) > cfg.HeartbeatLostLimit {
+				metrics.HeartbeatTimeout()
 				closeReason = "heartbeat lost"
 				c.Exit()
 				goto STOP
@@ -312,15 +319,18 @@ func (c *UserClient) runRead() {
 			}
 			if res.err != nil {
 				if messages.IsDecodeError(res.err) {
+					metrics.WebSocketError("read", "decode")
 					_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionNotifyError, res.err.Error()))
 					res.Recycle()
 					continue
 				}
+				metrics.WebSocketError("read", "io")
 				closeReason = res.err.Error()
 				res.Recycle()
 				c.Exit()
 				goto STOP
 			}
+			metrics.MessageRead(res.m.Action)
 			info := c.GetInfo()
 			if info.ID == "" {
 				closeReason = "client not logged"
@@ -454,6 +464,7 @@ func (c *UserClient) Run() {
 		return
 	}
 	logger.I("new client running addr:%s id:%s", c.conn.GetConnInfo().Addr, c.GetInfo().ID)
+	metrics.ConnectionOpened()
 
 	cfg := c.getConfig()
 	c.hbC = c.d.clock.NewTimer(cfg.ClientHeartbeatDuration)
@@ -473,6 +484,14 @@ func (c *UserClient) isClosed() bool {
 func (c *UserClient) close() {
 	c.closeOnce.Do(func() {
 		close(c.done)
+		if atomic.LoadInt32(&c.state) != stateInit {
+			metrics.ConnectionClosed(c.GetCredentials() != nil)
+		}
+		discarded := len(c.messages)
+		if discarded > 0 {
+			atomic.AddInt64(&c.queuedMessage, -int64(discarded))
+			metrics.OutboundDiscarded(discarded)
+		}
 		_ = c.conn.Close()
 	})
 }
@@ -482,16 +501,20 @@ func (c *UserClient) close() {
 // not treated as connection failures.
 func (c *UserClient) write2Conn(m *messages.GlideMessage) error {
 	atomic.AddInt64(&c.queuedMessage, -1)
+	metrics.OutboundDequeued()
 	b, err := c.d.codec.Encode(m)
 	if err != nil {
+		metrics.WebSocketError("write", "encode")
 		logger.E("serialize output message: %v", err)
 		return nil
 	}
 	err = c.conn.Write(b)
 	if err != nil {
+		metrics.WebSocketError("write", "io")
 		logger.D("runWrite error: %s", err.Error())
 		return err
 	}
+	metrics.MessageWritten(m.Action)
 	return nil
 }
 

@@ -7,6 +7,11 @@ StoreMessageHistory = false # 开启后需要 MySQL 可达，且库中已建好 
 StoreOfflineMessage = false # 离线存储尚未形成默认闭环，见 README「存储与离线」
 SecretKey = "change_me_secret_key" # 服务秘钥，需与业务 API 服务一致
 
+[Metrics] # 容器内监听全部网卡；宿主机端口是否暴露由 docker-compose 控制
+Enabled = true
+Addr = "0.0.0.0"
+Port = 9090
+
 [WsServer]
 Addr = "0.0.0.0"
 Port = 8083
