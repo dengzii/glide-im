@@ -1,11 +1,13 @@
 package messaging
 
 import (
+	"context"
+	"time"
+
 	"github.com/glide-im/glide/internal/pkg/db"
 	"github.com/glide-im/glide/pkg/gate"
 	"github.com/glide-im/glide/pkg/logger"
 	"github.com/glide-im/glide/pkg/messages"
-	"time"
 )
 
 const (
@@ -36,15 +38,15 @@ func offlineMessageHandler(_ *MessageHandlerImpl, _ *gate.Info, m *messages.Glid
 
 func storeOfflineMessage(to string, msg string) {
 	key := KeyRedisOfflineMsgPrefix + to
-	db.Redis.SAdd(key, msg)
+	db.Redis.SAdd(context.Background(), key, msg)
 	// TODO 2022-6-22 16:56:57 do not reset expire on new offline message arrived
 	// use fixed time segment save offline msg reset segment only.
-	db.Redis.Expire(key, time.Hour*24*2)
+	db.Redis.Expire(context.Background(), key, time.Hour*24*2)
 }
 
 func PushOfflineMessage(h *MessageInterfaceImpl, id string) {
 	key := KeyRedisOfflineMsgPrefix + id
-	members, err := db.Redis.SMembers(key).Result()
+	members, err := db.Redis.SMembers(context.Background(), key).Result()
 	if err != nil {
 		logger.ErrE("push offline msg error", err)
 		return
@@ -65,7 +67,7 @@ func PushOfflineMessage(h *MessageInterfaceImpl, id string) {
 
 func AckOfflineMessage(id string) {
 	key := KeyRedisOfflineMsgPrefix + id
-	result, err := db.Redis.Del(key).Result()
+	result, err := db.Redis.Del(context.Background(), key).Result()
 	if err != nil {
 		logger.ErrE("remove offline message error", err)
 	}

@@ -2,7 +2,7 @@ package db
 
 import (
 	"fmt"
-	"github.com/go-redis/redis"
+	"github.com/redis/go-redis/v9"
 )
 
 var Redis *redis.Client
