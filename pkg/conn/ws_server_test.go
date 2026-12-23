@@ -7,13 +7,16 @@ import (
 )
 
 func TestConnect(t *testing.T) {
+	if testing.Short() {
+		t.Skip("manual integration test: requires a running gateway at ws://127.0.0.1:8083/ws")
+	}
 
 	dialer := websocket.Dialer{
 		ReadBufferSize:  1024,
 		WriteBufferSize: 1024,
 	}
 
-	conn, _, err := dialer.Dial("ws://127.0.0.1:8080/ws", nil)
+	conn, _, err := dialer.Dial("ws://127.0.0.1:8083/ws", nil)
 	if err != nil {
 		t.Error(err)
 	}

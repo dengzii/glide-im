@@ -7,12 +7,15 @@ import (
 )
 
 func TestNewProducer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("manual integration test: requires a Kafka broker at localhost:9092")
+	}
 
 	producer, err := NewKafkaProducer([]string{"localhost:9092"})
-	defer producer.Close()
 	if err != nil {
-		t.Error(err)
+		t.Fatal(err)
 	}
+	defer producer.Close()
 
 	err = producer.StoreMessage(&messages.ChatMessage{
 		CliMid:  "1",

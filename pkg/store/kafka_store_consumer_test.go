@@ -9,10 +9,13 @@ import (
 )
 
 func TestNewConsumer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("manual integration test: requires a Kafka broker at localhost:9092")
+	}
 
 	consumer, err := NewKafkaConsumer([]string{"localhost:9092"})
 	if err != nil {
-		t.Error(consumer)
+		t.Fatal(err)
 	}
 	defer consumer.Close()
 
