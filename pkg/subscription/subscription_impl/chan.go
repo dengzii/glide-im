@@ -130,6 +130,9 @@ func NewChannel(chanID subscription.ChanID, gate gate.DefaultGateway,
 }
 
 func (g *Channel) Update(ci *subscription.ChanInfo) error {
+	if ci == nil {
+		return nil
+	}
 	g.info.Blocked = ci.Blocked
 	g.info.Muted = ci.Muted
 	g.info.Secret = ci.Secret

@@ -20,10 +20,12 @@ func (m *mockStore) StoreChannelMessage(ch subscription.ChanID, msg *messages.Ch
 
 func TestRealSubscription_Publish(t *testing.T) {
 	var sbp = NewSubscribeWrap(NewSubscription(&mockStore{}, &mockStore{}))
-	m := PublishMessage{Type: TypeNotify}
 	id := subscription.ChanID("test")
 	err := sbp.CreateChannel(id, nil)
 	assert.Nil(t, err)
+	err = sbp.Subscribe(id, "test", &SubscriberOptions{Perm: PermWrite})
+	assert.Nil(t, err)
+	m := PublishMessage{Type: TypeNotify, From: "test"}
 	err = sbp.Publish(id, &m)
 	assert.Nil(t, err)
 }

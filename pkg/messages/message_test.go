@@ -32,7 +32,7 @@ func TestData_Deserialize(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
-	assert.Equal(t, cm.From, m.From)
+	assert.Equal(t, "4", cm.From)
 }
 
 func TestData_MarshalJSON(t *testing.T) {
