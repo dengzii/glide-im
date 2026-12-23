@@ -20,7 +20,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN go build -trimpath -ldflags="-s -w" -o /out/im_service ./cmd/im_service
+RUN go build -trimpath -ldflags="-s -w" -o /out/glide-server ./cmd/glide-server
 
 # ---------- 运行阶段 ----------
 FROM alpine:3.19
@@ -28,11 +28,11 @@ FROM alpine:3.19
 RUN apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
-COPY --from=builder /out/im_service ./im_service
+COPY --from=builder /out/glide-server ./glide-server
 # 镜像内置默认配置；运行时可用 -v 挂载覆盖 /app/config/config.toml
 COPY config/config.toml ./config/config.toml
 
-# 8083: WebSocket  8092: RPC 管理接口
-EXPOSE 8083 8092
+# 8083: WebSocket  8092: RPC 管理接口  9090: Prometheus 指标
+EXPOSE 8083 8092 9090
 
-ENTRYPOINT ["/app/im_service"]
+ENTRYPOINT ["/app/glide-server"]

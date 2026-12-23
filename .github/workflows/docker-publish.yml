@@ -30,7 +30,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/glide-im
+          images: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/glide-server
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -81,15 +81,15 @@ jobs:
         run: |
           mkdir -p dist
           build() {
-            local os=$1 arch=$2 bin=im_service
-            [ "$os" = "windows" ] && bin=im_service.exe
+            local os=$1 arch=$2 bin=glide-server
+            [ "$os" = "windows" ] && bin=glide-server.exe
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
-              go build -trimpath -ldflags="-s -w" -o "dist/$bin" ./cmd/im_service
+              go build -trimpath -ldflags="-s -w" -o "dist/$bin" ./cmd/glide-server
             cp config/config.toml dist/config.toml
             if [ "$os" = "windows" ]; then
-              (cd dist && zip -q "im_service_${os}_${arch}.zip" "$bin" config.toml)
+              (cd dist && zip -q "glide-server_${os}_${arch}.zip" "$bin" config.toml)
             else
-              tar -czf "dist/im_service_${os}_${arch}.tar.gz" -C dist "$bin" config.toml
+              tar -czf "dist/glide-server_${os}_${arch}.tar.gz" -C dist "$bin" config.toml
             fi
             rm -f "dist/$bin" dist/config.toml
           }

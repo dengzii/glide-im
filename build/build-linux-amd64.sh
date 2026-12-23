@@ -1,4 +1,4 @@
-cd ../cmd/im_service || exit
+cd ../cmd/glide-server || exit
 
 export CGO_ENABLED=0
 export GOOS=linux
@@ -9,7 +9,7 @@ echo 'build...'
 go build
 echo 'build complete'
 cp ../../config/config.toml config.toml
-tar -czvf ./im_service_linux_amd64.tar.gz im_service config.toml
+tar -czvf ./glide-server_linux_amd64.tar.gz glide-server config.toml
 rm config.toml
-rm im_service
+rm glide-server
 read -p 'complete.'

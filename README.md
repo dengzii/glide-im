@@ -16,7 +16,7 @@ Glide 是一个轻量、快速、稳定、可拓展的消息服务。定位为�
 
 ### 模块详解
 
-- `cmd/im_service`: 服务启动入口与整体装配。
+- `cmd/glide-server`: 服务启动入口与整体装配。
 - `pkg/conn`: TCP/WS 连接抽象与服务端实现。
 - `pkg/gate`: 长连接网关，负责客户端生命周期管理、鉴权、设置/解绑 id、推送与断连。
 - `pkg/messaging`: 消息路由层，按消息类型分发到具体处理器（聊天、心跳、订阅、离线等）。
@@ -81,7 +81,7 @@ Glide 是一个轻量、快速、稳定、可拓展的消息服务。定位为�
 ### 配置与运行
 
 - 配置示例：`config/config.toml`。
-- 入口：`cmd/im_service/main.go`，在仓库根目录运行 `go run ./cmd/im_service`。
+- 入口：`cmd/glide-server/main.go`，在仓库根目录运行 `go run ./cmd/glide-server`。
 - 关键配置：
   - `CommonConf`: 消息存储开关与服务秘钥。
   - `WsServer`: WebSocket 监听地址与端口。
@@ -114,7 +114,7 @@ Glide 是一个轻量、快速、稳定、可拓展的消息服务。定位为�
 **CI 自动发布**：`.github/workflows/docker-publish.yml` 在推送 `v*` tag（如 `v1.4.4`）时自动：
 
 1. 构建 `linux/amd64` + `linux/arm64` 镜像并推送到 Docker Hub，标签为 `1.4.4` / `1.4` / `latest`；
-2. 创建 GitHub Release（自动生成 release notes），附带二进制包：`im_service_linux_amd64.tar.gz`、`im_service_linux_arm64.tar.gz`、`im_service_windows_amd64.zip`（均为二进制 + `config.toml`，与 `build/` 脚本产物一致）；带 `-` 的 tag（如 `v1.5.0-rc1`）会标记为 prerelease。
+2. 创建 GitHub Release（自动生成 release notes），附带二进制包：`glide-server_linux_amd64.tar.gz`、`glide-server_linux_arm64.tar.gz`、`glide-server_windows_amd64.zip`（均为二进制 + `config.toml`，与 `build/` 脚本产物一致）；带 `-` 的 tag（如 `v1.5.0-rc1`）会标记为 prerelease。
 
 使用前需在仓库 Settings → Secrets and variables → Actions 配置 `DOCKERHUB_USERNAME`（Docker Hub 用户名）和 `DOCKERHUB_TOKEN`（Docker Hub Access Token）。发布示例：
 
@@ -127,6 +127,7 @@ git push origin v1.4.4
 
 - **第三方接入指南**：[docs/接入指南.md](docs/接入指南.md)（凭证生成、认证、票据、RPC 错误处理）。
 - **权威接口协议**：[docs/服务接口文档.md](docs/服务接口文档.md)（完整动作表、字段、错误、重试及实现限制）。
+- **Prometheus 监控**：[docs/Prometheus监控.md](docs/Prometheus监控.md)（配置、指标、PromQL 与告警建议）。
 - RPC 客户端示例：[`example/client/rpc_client_example.go`](example/client/rpc_client_example.go)。
 - API 调用示例：[`example/api/api_example.go`](example/api/api_example.go)。
 - 历史设计记录：[docs/documents.md](docs/documents.md) 与 [docs/消息鉴权.md](docs/消息鉴权.md)；不作为当前接入依据。
