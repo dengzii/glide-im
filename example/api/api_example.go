@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/sha512"
 	"fmt"
+	"time"
+
 	"github.com/glide-im/glide/im_service/client"
-	"github.com/glide-im/glide/pkg/auth/jwt_auth"
+	"github.com/glide-im/glide/pkg/gate"
 	"github.com/glide-im/glide/pkg/rpc"
 	"github.com/glide-im/glide/pkg/subscription"
 	"github.com/glide-im/glide/pkg/subscription/subscription_impl"
@@ -33,16 +36,20 @@ func main() {
 }
 
 func ExampleUserLogin(uid string) {
-	// 用户输入账号密码, 查询到 uid, 用 uid 生成 jwt token, 返回给客户端, 客户端使用该 token 登录聊天服务
-	token, err := jwt_auth.NewAuthorizeImpl("secret").GetToken(&jwt_auth.JwtAuthInfo{
-		UID:         uid,
-		Device:      "0",
-		ExpiredHour: 10,
+	// 用户输入账号密码, 业务服务查询到 uid 后, 用网关密钥加密生成凭证, 返回给客户端,
+	// 客户端连接网关后使用该凭证完成认证
+	digest := sha512.Sum512([]byte("secret"))
+	credential, err := gate.NewAesGCMCrypto(digest[:]).EncryptCredentials(&gate.ClientAuthCredentials{
+		Type:       gate.ClientTypeUser,
+		UserID:     uid,
+		DeviceID:   "0",
+		DeviceName: "example",
+		Timestamp:  time.Now().UnixMilli(),
 	})
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(token)
+	fmt.Println(string(credential))
 }
 
 func ExampleCreateGroup(channelId, adminId string) {
