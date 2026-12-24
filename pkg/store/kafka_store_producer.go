@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/IBM/sarama"
 	"github.com/glide-im/glide/pkg/messages"
+	"github.com/glide-im/glide/pkg/mid"
 	"github.com/glide-im/glide/pkg/subscription"
 	"time"
 )
@@ -99,7 +100,9 @@ func (k *KafkaMessageStore) StoreChannelMessage(ch subscription.ChanID, m *messa
 }
 
 func (k *KafkaMessageStore) StoreMessage(message *messages.ChatMessage) error {
-
+	if message.Mid == 0 {
+		message.Mid = mid.Next()
+	}
 	msgBytes, err := json.Marshal(message)
 	if err != nil {
 		return err

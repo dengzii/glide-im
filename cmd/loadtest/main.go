@@ -140,14 +140,18 @@ func connectAll(ctx context.Context, generator *loadGenerator, specs []clientSpe
 	if workers > len(specs) {
 		workers = len(specs)
 	}
+	rampStart := time.Now()
 	var wait sync.WaitGroup
 	for worker := 0; worker < workers; worker++ {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
 			for index := range jobs {
-				delay := time.Duration(index) * generator.config.ConnectRamp / time.Duration(len(specs))
-				if delay > 0 {
+				// Sleep until the index's absolute ramp deadline, not for the
+				// full delay on pickup; otherwise later jobs accumulate the
+				// delays of earlier ones and the ramp grows quadratically.
+				deadline := rampStart.Add(time.Duration(index) * generator.config.ConnectRamp / time.Duration(len(specs)))
+				if delay := time.Until(deadline); delay > 0 {
 					timer := time.NewTimer(delay)
 					select {
 					case <-timer.C:

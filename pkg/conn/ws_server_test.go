@@ -18,7 +18,9 @@ func TestConnect(t *testing.T) {
 
 	conn, _, err := dialer.Dial("ws://127.0.0.1:8083/ws", nil)
 	if err != nil {
-		t.Error(err)
+		// Fatal, not Error: continuing with a nil conn panics in the reader
+		// goroutine when no local gateway is running.
+		t.Fatal(err)
 	}
 	go func() {
 		for {

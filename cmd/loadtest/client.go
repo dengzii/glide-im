@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,6 +128,11 @@ func connectClient(ctx context.Context, generator *loadGenerator, spec clientSpe
 	conn, _, err := dialer.DialContext(ctx, generator.config.URL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", spec.uid, err)
+	}
+	// gorilla does not disable Nagle; without TCP_NODELAY, back-to-back small
+	// writes (chat + auto ack.request) stall on delayed ACKs (~40ms on Linux).
+	if tcp, ok := conn.NetConn().(*net.TCPConn); ok {
+		_ = tcp.SetNoDelay(true)
 	}
 	client := &loadClient{
 		spec:      spec,

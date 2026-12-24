@@ -2,9 +2,9 @@ package hash
 
 import (
 	"crypto/sha1"
+	"encoding/binary"
 	"encoding/hex"
 	"math/bits"
-	"unsafe"
 )
 
 const (
@@ -23,13 +23,11 @@ func Hash(data []byte, seed uint32) uint32 {
 	h1 := seed
 
 	nblocks := len(data) / 4
-	var p uintptr
-	if len(data) > 0 {
-		p = uintptr(unsafe.Pointer(&data[0]))
-	}
-	p1 := p + uintptr(4*nblocks)
-	for ; p < p1; p += 4 {
-		k1 := *(*uint32)(unsafe.Pointer(p))
+	for i := 0; i < nblocks; i++ {
+		// Bounds-checked little-endian block read; compiles to a single load
+		// on amd64/arm64. The previous unsafe uintptr arithmetic tripped
+		// -race checkptr when the end pointer landed one past the allocation.
+		k1 := binary.LittleEndian.Uint32(data[i*4:])
 
 		k1 *= c1_32
 		k1 = bits.RotateLeft32(k1, 15)

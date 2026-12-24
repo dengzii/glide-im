@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/glide-im/glide/config"
 	"github.com/glide-im/glide/pkg/messages"
+	"github.com/glide-im/glide/pkg/mid"
 	"github.com/glide-im/glide/pkg/store"
 	_ "github.com/go-sql-driver/mysql"
 	"strconv"
@@ -78,6 +79,8 @@ func (i *IdleChatMessageStore) StoreOffline(message *messages.ChatMessage) error
 }
 
 func (i *IdleChatMessageStore) StoreMessage(message *messages.ChatMessage) error {
-	message.Mid = time.Now().Unix()
+	// Second-granularity timestamps collide for every message in the same
+	// second; use the process-unique generator instead.
+	message.Mid = mid.Next()
 	return nil
 }

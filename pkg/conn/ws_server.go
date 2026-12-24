@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 
@@ -49,6 +50,12 @@ func (ws *WsServer) handleWebSocketRequest(writer http.ResponseWriter, request *
 	if err != nil {
 		// logger.E("upgrade http to ws error", err)
 		return
+	}
+	// gorilla does not disable Nagle. Without TCP_NODELAY, back-to-back small
+	// writes (ack.message + chat delivery) stall until the peer ACKs, which a
+	// delayed-ACK client may withhold for tens of milliseconds.
+	if tcp, ok := conn.NetConn().(*net.TCPConn); ok {
+		_ = tcp.SetNoDelay(true)
 	}
 
 	proxy := ConnectionProxy{

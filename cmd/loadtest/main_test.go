@@ -100,6 +100,44 @@ func TestExecuteTwoWayMessaging(t *testing.T) {
 	}
 }
 
+func TestConnectRampHonorsDeadline(t *testing.T) {
+	const secretKey = "ramp-test-secret"
+	server := newLoadTestServer(t, secretKey)
+	httpServer := httptest.NewServer(http.HandlerFunc(server.serve))
+	defer httpServer.Close()
+
+	config := config{
+		URL:                "ws" + strings.TrimPrefix(httpServer.URL, "http"),
+		SecretKey:          secretKey,
+		Users:              20,
+		UIDBase:            900000,
+		ConnectRamp:        600 * time.Millisecond,
+		ConnectConcurrency: 4,
+		DialTimeout:        2 * time.Second,
+		MessageSize:        32,
+	}
+	generator := &loadGenerator{config: config, metrics: newMetrics(10)}
+	specs, err := createClientSpecs(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	clients := connectAll(context.Background(), generator, specs)
+	elapsed := time.Since(started)
+	for _, client := range clients {
+		if client == nil {
+			t.Fatal("client failed to connect")
+		}
+		client.close()
+	}
+	// With per-job full-delay sleeps the ramp grows quadratically and this
+	// configuration needs >=1.2s; honoring absolute deadlines keeps it near
+	// ConnectRamp.
+	if elapsed > 1100*time.Millisecond {
+		t.Fatalf("connect ramp took %s, want close to %s", elapsed, config.ConnectRamp)
+	}
+}
+
 type loadTestServer struct {
 	t         *testing.T
 	secretKey string
