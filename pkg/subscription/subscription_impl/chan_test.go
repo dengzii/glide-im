@@ -62,6 +62,10 @@ func (m mockGate) EnqueueMessage(gate.ID, *messages.GlideMessage) error {
 	return nil
 }
 
+func (m mockGate) EnqueueMessageToUser(string, *messages.GlideMessage) bool {
+	return true
+}
+
 type message struct{}
 
 func (*message) GetFrom() subscription.SubscriberID {

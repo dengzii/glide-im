@@ -1,16 +1,23 @@
 package logger
 
 import (
+	"fmt"
+	"strings"
+
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 var Zap *zap.Logger
 
 var sugar *zap.SugaredLogger
+var logLevel = zap.NewAtomicLevelAt(zapcore.InfoLevel)
 
 func init() {
+	config := zap.NewDevelopmentConfig()
+	config.Level = logLevel
 	var err error
-	Zap, err = zap.NewDevelopment(
+	Zap, err = config.Build(
 		zap.Development(),
 		zap.AddCallerSkip(1),
 		zap.WithCaller(true),
@@ -20,6 +27,18 @@ func init() {
 		panic(err)
 	}
 	sugar = Zap.Sugar()
+}
+
+// SetLevel changes the process-wide minimum log level. It is safe to call while
+// the logger is in use, although glide-server normally calls it once at startup.
+func SetLevel(level string) error {
+	normalized := strings.ToLower(strings.TrimSpace(level))
+	switch normalized {
+	case "debug", "info", "warn", "error":
+		return logLevel.UnmarshalText([]byte(normalized))
+	default:
+		return fmt.Errorf("unsupported log level %q; expected debug, info, warn or error", level)
+	}
 }
 
 func E(format string, logs ...interface{}) {
@@ -32,6 +51,13 @@ func I(format string, args ...interface{}) {
 
 func D(format string, args ...interface{}) {
 	sugar.Debugf(format, args...)
+}
+
+// IsDebug reports whether debug logging is enabled. Guard hot-path D calls with
+// it: even though zap discards the message below the configured level, the
+// variadic argument slice is still allocated at the call site.
+func IsDebug() bool {
+	return logLevel.Level() <= zapcore.DebugLevel
 }
 
 func W(format string, args ...interface{}) {

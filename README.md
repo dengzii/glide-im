@@ -84,6 +84,7 @@ Glide 是一个轻量、快速、稳定、可拓展的消息服务。定位为�
 - 入口：`cmd/glide-server/main.go`，在仓库根目录运行 `go run ./cmd/glide-server`。
 - 关键配置：
   - `CommonConf`: 消息存储开关与服务秘钥。
+  - `Log`: 日志级别，支持 `debug` / `info` / `warn` / `error`，默认 `info`。
   - `WsServer`: WebSocket 监听地址与端口。
   - `IMRpcServer`: RPC 监听地址与端口。
   - `MySql` / `Redis`: 历史与离线消息持久化。

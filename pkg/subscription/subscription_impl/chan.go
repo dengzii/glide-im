@@ -37,6 +37,11 @@ type ChannelSequenceStore interface {
 type SubscriberOptions struct {
 	Perm   Permission
 	Ticket string
+	// Quiet suppresses the online/offline and member-list notifications that
+	// Subscribe/Unsubscribe normally push to the channel. Used by presence
+	// channels that deliver their own batched updates, where per-event
+	// notifications would fan out O(N^2) messages during connection waves.
+	Quiet bool
 }
 
 // getSubscriberOptions assertion type of `i` is *SubscribeOptions
@@ -51,7 +56,8 @@ func getSubscriberOptions(i interface{}) (*SubscriberOptions, error) {
 type SubscriberInfo struct {
 	// perm holds Permission bits, accessed atomically: the queue goroutine reads
 	// it (canRead/...) while Subscribe may update it concurrently.
-	perm int64
+	perm  int64
+	quiet bool
 }
 
 func (i *SubscriberInfo) permission() Permission {
@@ -81,7 +87,8 @@ func (i *SubscriberInfo) update(options *SubscriberOptions) error {
 
 func NewSubscriberInfo(so *SubscriberOptions) *SubscriberInfo {
 	return &SubscriberInfo{
-		perm: int64(so.Perm),
+		perm:  int64(so.Perm),
+		quiet: so.Quiet,
 	}
 }
 
@@ -185,6 +192,9 @@ func (g *Channel) Subscribe(id subscription.SubscriberID, extra interface{}) err
 		g.mu.Unlock()
 		logger.I("subscriber %s subscribe channel %s", id, g.id)
 	}
+	if so.Quiet {
+		return nil
+	}
 	_ = g.pushNotify(
 		nil, subscription.NotifyTypeOnline, struct {
 			Uid string `json:"uid"`
@@ -205,11 +215,14 @@ func (g *Channel) Unsubscribe(id subscription.SubscriberID) error {
 	defer g.mu.Unlock()
 
 	logger.I("subscriber %s unsubscribe channel %s", id, g.id)
-	_, ok := g.subscribers[id]
+	info, ok := g.subscribers[id]
 	if !ok {
 		return errors.New(subscription.ErrNotSubscribed)
 	}
 	delete(g.subscribers, id)
+	if info.quiet {
+		return nil
+	}
 	return g.pushNotify(nil, subscription.NotifyTypeOffline, struct {
 		Uid string `json:"uid"`
 	}{
@@ -423,6 +436,16 @@ func (g *Channel) push(message *PublishMessage) {
 		}
 		err := g.gate.EnqueueMessage(gate.NewID2(string(subscriberID)), message.Message)
 		if err != nil {
+			if gate.IsClientNotExist(err) || gate.IsClientClosed(err) {
+				// A subscriber can go offline (or be mid-close) while the channel
+				// iterates its members. Both are expected during connection waves;
+				// persistent channel membership is intentionally retained, and
+				// dynamic members are removed by their offline lifecycle event.
+				// Logging these at error level produced O(N^2) stack-trace spam
+				// during mass disconnects.
+				logger.D("chan %s skip offline subscriber %s", g.id, subscriberID)
+				continue
+			}
 			logger.E("chan %s push message to subscribe %s error: %v", g.id, subscriberID, err)
 		}
 	}
