@@ -88,21 +88,16 @@ func (d *MessageHandlerImpl) dispatchOnline(c *gate.Info, msg *messages.ChatMess
 	return d.def.GetClientInterface().EnqueueMessage(c.ID, dispatchMsg)
 }
 
-// TODO optimize 2022-6-20 11:18:24
-func (d *MessageHandlerImpl) dispatchAllDevice(uid string, m *messages.GlideMessage) bool {
-	devices := []string{"", "1", "2", "3"}
+// userDispatcher is implemented by gateways with a per-user device registry.
+// The fast path delivers to actual online devices in one sharded lookup instead
+// of probing four hardcoded device IDs (three of which usually do not exist).
+type userDispatcher interface {
+	EnqueueMessageToUser(uid string, m *messages.GlideMessage) bool
+}
 
-	var ok = false
-	for _, device := range devices {
-		id := gate.NewID("", uid, device)
-		err := d.def.GetClientInterface().EnqueueMessage(id, m)
-		if err != nil {
-			if !gate.IsClientNotExist(err) {
-				logger.E("dispatch message error %v", err)
-			}
-		} else {
-			ok = true
-		}
+func (d *MessageHandlerImpl) dispatchAllDevice(uid string, m *messages.GlideMessage) bool {
+	if ud, ok := d.def.GetClientInterface().(userDispatcher); ok {
+		return ud.EnqueueMessageToUser(uid, m)
 	}
-	return ok
+	return dispatch2AllDevice(d.def, uid, m)
 }

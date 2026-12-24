@@ -346,8 +346,13 @@ func (a *Authenticator) MessageInterceptor(dc DefaultClient, msg *messages.Glide
 		_ = a.gateway.EnqueueMessage(id, messages.NewMessage(msg.GetSeq(), messages.ActionNotifyForbidden, "invalid ticket"))
 		return true
 	}
-	sum1 := hash.SHA1(secret + msg.To)
-	expectTicket := hash.SHA1(secret + id.UID() + sum1)
+	var expectTicket string
+	if uc, ok := dc.(*UserClient); ok {
+		expectTicket = uc.expectedTicket(msg.To, secret, id.UID())
+	} else {
+		sum1 := hash.SHA1(secret + msg.To)
+		expectTicket = hash.SHA1(secret + id.UID() + sum1)
+	}
 
 	if !constantTimeEqualHex(ticket, expectTicket) {
 		// Never log the secret or the expected ticket.
@@ -356,6 +361,25 @@ func (a *Authenticator) MessageInterceptor(dc DefaultClient, msg *messages.Glide
 		return true
 	}
 	return false
+}
+
+// expectedTicket returns the delivery ticket for (to, secret), recomputing the
+// two SHA1 hashes only when the peer or the secret changes. For a steady chat
+// pair this removes all per-message hashing allocations.
+func (c *UserClient) expectedTicket(to, secret, uid string) string {
+	c.ticketMu.Lock()
+	if c.ticketVal != "" && c.ticketTo == to && c.ticketSecret == secret {
+		v := c.ticketVal
+		c.ticketMu.Unlock()
+		return v
+	}
+	c.ticketMu.Unlock()
+	sum1 := hash.SHA1(secret + to)
+	v := hash.SHA1(secret + uid + sum1)
+	c.ticketMu.Lock()
+	c.ticketTo, c.ticketSecret, c.ticketVal = to, secret, v
+	c.ticketMu.Unlock()
+	return v
 }
 
 // constantTimeEqualHex compares two hex strings case-insensitively in constant

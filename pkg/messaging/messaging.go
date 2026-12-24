@@ -131,6 +131,13 @@ func (rh *ActionWithReplyHandler) Handle(h *MessageInterfaceImpl, cInfo *gate.In
 type Options struct {
 	NotifyServerError     bool
 	MaxMessageConcurrency int
+	// DirectDispatch runs message handlers synchronously on the connection's
+	// read goroutine instead of submitting to the worker pool. It removes two
+	// goroutine wakeups and the pool lock per message (profiling showed ~35% of
+	// server CPU in scheduler contention at high rates). Trade-off: a slow
+	// handler (e.g. a blocking database store) stalls that connection's reads.
+	// Enable only when handler latency is known to be small.
+	DirectDispatch bool
 }
 
 func onMessageHandlerPanic(i interface{}) {
@@ -151,6 +158,8 @@ type MessageInterfaceImpl struct {
 
 	// notifyOnSrvErr notify client on server error
 	notifyOnSrvErr bool
+
+	directDispatch bool
 }
 
 func NewDefaultImpl(options *Options) (*MessageInterfaceImpl, error) {
@@ -158,8 +167,12 @@ func NewDefaultImpl(options *Options) (*MessageInterfaceImpl, error) {
 	ret := MessageInterfaceImpl{
 		notifyOnSrvErr: options.NotifyServerError,
 		hc:             &handlerChain{},
+		directDispatch: options.DirectDispatch,
 	}
 
+	if ret.directDispatch {
+		return &ret, nil
+	}
 	var err error
 	ret.execPool, err = ants.NewPool(
 		options.MaxMessageConcurrency,
@@ -178,8 +191,10 @@ func (d *MessageInterfaceImpl) Handle(cInfo *gate.Info, msg *messages.GlideMessa
 	if !msg.GetAction().IsInternal() {
 		msg.From = cInfo.ID.UID()
 	}
-	logger.D("handle message: %s", msg)
-	err := d.execPool.Submit(func() {
+	if logger.IsDebug() {
+		logger.D("handle message: %s", msg)
+	}
+	handle := func() {
 		started := time.Now()
 		result := "panic"
 		defer func() {
@@ -196,7 +211,26 @@ func (d *MessageInterfaceImpl) Handle(cInfo *gate.Info, msg *messages.GlideMessa
 			return
 		}
 		result = "success"
-	})
+	}
+	// Connection lifecycle events must run in gateway notification order. Sending
+	// them through the concurrent pool can let a delayed online overwrite a later
+	// offline, leaving stale presence subscriptions behind.
+	if msg.GetAction().IsInternal() {
+		handle()
+		return nil
+	}
+	if d.directDispatch {
+		// Mirror the pool's panic isolation so a handler panic does not tear
+		// down the connection's read loop.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				onMessageHandlerPanic(recovered)
+			}
+		}()
+		handle()
+		return nil
+	}
+	err := d.execPool.Submit(handle)
 	if err != nil {
 		metrics.WorkerPoolRejected()
 		d.OnHandleMessageError(cInfo, msg, err)

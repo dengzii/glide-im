@@ -64,6 +64,23 @@ func TestFlowRegistry_SetClientIDMovesAndNotifies(t *testing.T) {
 	assert.True(t, hasAction(actions, string(messages.ActionInternalOnline)))
 }
 
+func TestFlowRegistry_EnqueueMessageToUser(t *testing.T) {
+	clock := newFakeClock()
+	impl := newTestImpl(clock)
+	attachClient(impl, newTestConn(), clock, NewID("g", "userX", ""), quietConfig(false), nil)
+	attachClient(impl, newTestConn(), clock, NewID("g", "userX", "1"), quietConfig(false), nil)
+
+	msg := messages.NewMessage(1, messages.ActionHeartbeat, nil)
+	assert.True(t, impl.EnqueueMessageToUser("userX", msg), "delivers to online devices")
+	assert.False(t, impl.EnqueueMessageToUser("nobody", msg), "unknown user has no devices")
+
+	assert.NoError(t, impl.ExitClient(NewID("g", "userX", "1")))
+	assert.True(t, impl.EnqueueMessageToUser("userX", msg), "remaining device still receives")
+
+	assert.NoError(t, impl.ExitClient(NewID("g", "userX", "")))
+	assert.False(t, impl.EnqueueMessageToUser("userX", msg), "device registry cleaned up on exit")
+}
+
 func TestFlowRegistry_SetClientIDErrors(t *testing.T) {
 	clock := newFakeClock()
 	impl := newTestImpl(clock)

@@ -54,6 +54,10 @@ type DefaultGateway interface {
 	SetMessageHandler(h MessageHandler)
 
 	AddClient(cs Client)
+
+	// EnqueueMessageToUser delivers to all online devices of uid and reports
+	// whether at least one accepted the message.
+	EnqueueMessageToUser(uid string, message *messages.GlideMessage) bool
 }
 
 type Options struct {
@@ -74,14 +78,60 @@ type Options struct {
 
 var _ DefaultGateway = (*Impl)(nil)
 
+// clientShards is the number of client-map shards. Sharding removes the single
+// global RWMutex that every EnqueueMessage/lookup contended on (profiling showed
+// ~7% of server CPU in EnqueueMessage at high message rates). Must be a power
+// of two.
+const clientShards = 64
+
+// clientShard holds the clients of a UID hash range. All devices of one user
+// land in the same shard, so per-user device iteration needs only one lock.
+type clientShard struct {
+	mu      sync.RWMutex
+	clients map[ID]Client
+	// devices maps uid → set of online device parts, maintained alongside
+	// clients so delivery can skip nonexistent device lookups.
+	devices map[string]map[string]struct{}
+}
+
+func (s *clientShard) addDevice(id ID) {
+	uid, device := id.UID(), id.Device()
+	set := s.devices[uid]
+	if set == nil {
+		set = map[string]struct{}{}
+		s.devices[uid] = set
+	}
+	set[device] = struct{}{}
+}
+
+func (s *clientShard) removeDevice(id ID) {
+	uid, device := id.UID(), id.Device()
+	if set := s.devices[uid]; set != nil {
+		delete(set, device)
+		if len(set) == 0 {
+			delete(s.devices, uid)
+		}
+	}
+}
+
+// shardIndex hashes the uid with inline FNV-1a (no allocation).
+func shardIndex(uid string) uint32 {
+	var h uint32 = 2166136261
+	for i := 0; i < len(uid); i++ {
+		h ^= uint32(uid[i])
+		h *= 16777619
+	}
+	return h & (clientShards - 1)
+}
+
 type Impl struct {
 	id string
 
-	// clients is a map of all connected clients
-	clients map[ID]Client
-	mu      sync.RWMutex
+	shards [clientShards]clientShard
 
-	// msgHandler client message handler, guarded by mu
+	// msgHandler client message handler, guarded by handlerMu (separate from
+	// the shard locks so notify never serializes with client lookups).
+	handlerMu  sync.RWMutex
 	msgHandler MessageHandler
 
 	authenticator *Authenticator
@@ -96,9 +146,12 @@ func NewServer(options *Options) (*Impl, error) {
 	}
 	d := deps{reader: options.Reader, codec: options.Codec, clock: options.Clock}.withDefaults()
 	ret := &Impl{
-		id:      options.ID,
-		clients: map[ID]Client{},
-		d:       d,
+		id: options.ID,
+		d:  d,
+	}
+	for i := range ret.shards {
+		ret.shards[i].clients = map[ID]Client{}
+		ret.shards[i].devices = map[string]map[string]struct{}{}
 	}
 	if options.SecretKey != "" {
 		ret.authenticator = NewAuthenticator(ret, options.SecretKey)
@@ -108,38 +161,45 @@ func NewServer(options *Options) (*Impl, error) {
 	return ret, nil
 }
 
+func (c *Impl) shardFor(uid string) *clientShard {
+	return &c.shards[shardIndex(uid)]
+}
+
 // GetClient returns the client with specified id
 func (c *Impl) GetClient(id ID) Client {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.clients[id]
+	s := c.shardFor(id.UID())
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.clients[id]
 }
 
 // GetAll returns all clients in the gateway.
 func (c *Impl) GetAll() map[ID]Info {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
 	result := map[ID]Info{}
-	for id, client := range c.clients {
-		result[id] = client.GetInfo()
+	for i := range c.shards {
+		s := &c.shards[i]
+		s.mu.RLock()
+		for id, client := range s.clients {
+			result[id] = client.GetInfo()
+		}
+		s.mu.RUnlock()
 	}
 	return result
 }
 
 func (c *Impl) SetMessageHandler(h MessageHandler) {
-	c.mu.Lock()
+	c.handlerMu.Lock()
 	c.msgHandler = h
-	c.mu.Unlock()
+	c.handlerMu.Unlock()
 }
 
 // notify invokes the message handler outside of any gateway lock, so the handler
 // may safely call back into the gateway (EnqueueMessage/GetClient/...) without
 // deadlocking on the non-reentrant RWMutex.
 func (c *Impl) notify(info *Info, msg *messages.GlideMessage) {
-	c.mu.RLock()
+	c.handlerMu.RLock()
 	h := c.msgHandler
-	c.mu.RUnlock()
+	c.handlerMu.RUnlock()
 	if h != nil {
 		h(info, msg)
 	}
@@ -148,9 +208,10 @@ func (c *Impl) notify(info *Info, msg *messages.GlideMessage) {
 func (c *Impl) UpdateClient(id ID, info *ClientSecrets) error {
 	id.SetGateway(c.id)
 
-	c.mu.RLock()
-	cli, ok := c.clients[id]
-	c.mu.RUnlock()
+	s := c.shardFor(id.UID())
+	s.mu.RLock()
+	cli, ok := s.clients[id]
+	s.mu.RUnlock()
 	if !ok || cli == nil {
 		return ErrClientNotExist
 	}
@@ -183,10 +244,12 @@ func (c *Impl) AddClient(cs Client) {
 	}
 	info := cs.GetInfo()
 
-	c.mu.Lock()
-	old := c.clients[id]
-	c.clients[id] = cs
-	c.mu.Unlock()
+	s := c.shardFor(id.UID())
+	s.mu.Lock()
+	old := s.clients[id]
+	s.clients[id] = cs
+	s.addDevice(id)
+	s.mu.Unlock()
 
 	// Defensive: if a client with the same ID already exists, detach and exit the
 	// old connection instead of silently leaking it. Clearing its ID first keeps
@@ -209,29 +272,57 @@ func (c *Impl) SetClientID(oldID, newID ID) error {
 	oldID.SetGateway(c.id)
 	newID.SetGateway(c.id)
 
-	c.mu.Lock()
-	cli, ok := c.clients[oldID]
-	if !ok || cli == nil {
-		c.mu.Unlock()
-		return ErrClientNotExist
-	}
-	if cliLogged, exist := c.clients[newID]; exist && cliLogged != nil {
-		c.mu.Unlock()
-		return ErrClientAlreadyExist
-	}
+	sOld := c.shardFor(oldID.UID())
+	sNew := c.shardFor(newID.UID())
 
-	oldInfo := cli.GetInfo()
-	cli.SetID(newID)
-	newInfo := cli.GetInfo()
-	delete(c.clients, oldID)
-	// Insert the new ID before notifying, so there is no window where the client
-	// is unreachable under its new ID.
-	c.clients[newID] = cli
-	c.mu.Unlock()
-
+	var oldInfo, newInfo Info
+	var err error
+	if sOld == sNew {
+		sOld.mu.Lock()
+		oldInfo, newInfo, err = c.setClientIDLocked(sOld, sNew, oldID, newID)
+		sOld.mu.Unlock()
+	} else {
+		// Cross-shard rename (e.g. temporary → authenticated uid): lock both
+		// shards in a fixed index order to avoid deadlock.
+		first, second := sOld, sNew
+		if shardIndex(oldID.UID()) > shardIndex(newID.UID()) {
+			first, second = second, first
+		}
+		first.mu.Lock()
+		second.mu.Lock()
+		oldInfo, newInfo, err = c.setClientIDLocked(sOld, sNew, oldID, newID)
+		second.mu.Unlock()
+		first.mu.Unlock()
+	}
+	if err != nil {
+		return err
+	}
 	c.notify(&oldInfo, messages.NewMessage(0, messages.ActionInternalOffline, oldID))
 	c.notify(&newInfo, messages.NewMessage(0, messages.ActionInternalOnline, newID))
 	return nil
+}
+
+// setClientIDLocked performs the rename with both relevant shards write-locked.
+// It only mutates state; the caller notifies after unlocking.
+func (c *Impl) setClientIDLocked(sOld, sNew *clientShard, oldID, newID ID) (Info, Info, error) {
+	var oldInfo, newInfo Info
+	cli, ok := sOld.clients[oldID]
+	if !ok || cli == nil {
+		return oldInfo, newInfo, ErrClientNotExist
+	}
+	if cliLogged, exist := sNew.clients[newID]; exist && cliLogged != nil {
+		return oldInfo, newInfo, ErrClientAlreadyExist
+	}
+	oldInfo = cli.GetInfo()
+	cli.SetID(newID)
+	newInfo = cli.GetInfo()
+	delete(sOld.clients, oldID)
+	sOld.removeDevice(oldID)
+	// Insert the new ID before notifying, so there is no window where the client
+	// is unreachable under its new ID.
+	sNew.clients[newID] = cli
+	sNew.addDevice(newID)
+	return oldInfo, newInfo, nil
 }
 
 // ExitClient close the client with the specified id.
@@ -239,15 +330,17 @@ func (c *Impl) SetClientID(oldID, newID ID) error {
 func (c *Impl) ExitClient(id ID) error {
 	id.SetGateway(c.id)
 
-	c.mu.Lock()
-	cli, ok := c.clients[id]
+	s := c.shardFor(id.UID())
+	s.mu.Lock()
+	cli, ok := s.clients[id]
 	if !ok || cli == nil {
-		c.mu.Unlock()
+		s.mu.Unlock()
 		return ErrClientNotExist
 	}
 	info := cli.GetInfo()
-	delete(c.clients, id)
-	c.mu.Unlock()
+	delete(s.clients, id)
+	s.removeDevice(id)
+	s.mu.Unlock()
 
 	// Clear the ID before Exit so the client's self-exit does not call back into
 	// ExitClient for the same ID.
@@ -263,13 +356,40 @@ func (c *Impl) ExitClient(id ID) error {
 func (c *Impl) EnqueueMessage(id ID, msg *messages.GlideMessage) error {
 	id.SetGateway(c.id)
 
-	c.mu.RLock()
-	cli, ok := c.clients[id]
-	c.mu.RUnlock()
+	s := c.shardFor(id.UID())
+	s.mu.RLock()
+	cli, ok := s.clients[id]
+	s.mu.RUnlock()
 	if !ok || cli == nil {
 		return ErrClientNotExist
 	}
 	return cli.EnqueueMessage(msg)
+}
+
+// EnqueueMessageToUser delivers msg to every online device of uid using the
+// per-shard device registry, skipping nonexistent device lookups entirely.
+// It reports whether at least one device accepted the message.
+func (c *Impl) EnqueueMessageToUser(uid string, msg *messages.GlideMessage) bool {
+	s := c.shardFor(uid)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	devices := s.devices[uid]
+	if len(devices) == 0 {
+		return false
+	}
+	delivered := false
+	for device := range devices {
+		cli := s.clients[ID(c.id+idSeparator+uid+idSeparator+device)]
+		if cli == nil {
+			continue
+		}
+		// EnqueueMessage is a nonblocking channel send and never re-enters
+		// gateway locks, so it is safe under the shard read lock.
+		if err := cli.EnqueueMessage(msg); err == nil {
+			delivered = true
+		}
+	}
+	return delivered
 }
 
 func (c *Impl) interceptClientMessage(dc DefaultClient, m *messages.GlideMessage) bool {
@@ -406,4 +526,9 @@ func (w *WebsocketGatewayServer) ExitClient(id ID) error {
 
 func (w *WebsocketGatewayServer) EnqueueMessage(id ID, message *messages.GlideMessage) error {
 	return w.decorator.EnqueueMessage(id, message)
+}
+
+// EnqueueMessageToUser delivers to all online devices of uid; see Impl.
+func (w *WebsocketGatewayServer) EnqueueMessageToUser(uid string, message *messages.GlideMessage) bool {
+	return w.decorator.EnqueueMessageToUser(uid, message)
 }

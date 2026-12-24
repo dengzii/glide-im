@@ -6,6 +6,7 @@ package metrics
 import (
 	"fmt"
 	"net/http"
+	"net/http/pprof"
 	"time"
 
 	"github.com/glide-im/glide/pkg/messages"
@@ -92,14 +93,92 @@ var (
 	}, []string{"backend", "operation", "result"})
 )
 
+// Pre-resolved metric children. WithLabelValues takes the vector mutex and
+// hashes labels on every call, which shows up in profiles at high message
+// rates. All label values are bounded (see the package comment), so children
+// are created once at init and read lock-free afterwards. Maps are never
+// written after init. Unexpected label values fall back to WithLabelValues.
+var (
+	msgIn       map[string]prometheus.Counter
+	msgOut      map[string]prometheus.Counter
+	handlerObs  map[string]map[string]prometheus.Observer
+	handlerErrs map[string]prometheus.Counter
+	authCnt     map[string]prometheus.Counter
+	authObs     map[string]prometheus.Observer
+	outboundCnt map[string]prometheus.Counter
+	wsErrs      map[string]map[string]prometheus.Counter
+	storeObs    map[string]map[string]map[string]prometheus.Observer
+	connGauges  map[string]prometheus.Gauge
+	connTotals  map[string]map[string]prometheus.Counter
+)
+
+func init() {
+	msgIn = make(map[string]prometheus.Counter, len(knownActions))
+	msgOut = make(map[string]prometheus.Counter, len(knownActions))
+	handlerObs = make(map[string]map[string]prometheus.Observer, len(knownActions))
+	handlerErrs = make(map[string]prometheus.Counter, len(knownActions))
+	for _, action := range knownActions {
+		msgIn[action] = messagesTotal.WithLabelValues("in", action)
+		msgOut[action] = messagesTotal.WithLabelValues("out", action)
+		handlerErrs[action] = handlerErrors.WithLabelValues(action)
+		results := make(map[string]prometheus.Observer, 3)
+		for _, result := range []string{"success", "panic", "unhandled"} {
+			results[result] = handlerDuration.WithLabelValues(action, result)
+		}
+		handlerObs[action] = results
+	}
+	authCnt = make(map[string]prometheus.Counter, 5)
+	authObs = make(map[string]prometheus.Observer, 5)
+	for _, result := range []string{"success", "invalid_message", "expired", "replay", "failed"} {
+		authCnt[result] = authTotal.WithLabelValues(result)
+		authObs[result] = authDuration.WithLabelValues(result)
+	}
+	outboundCnt = make(map[string]prometheus.Counter, 3)
+	for _, result := range []string{"success", "full", "closed"} {
+		outboundCnt[result] = outboundEnqueueTotal.WithLabelValues(result)
+	}
+	wsErrs = make(map[string]map[string]prometheus.Counter, 2)
+	for _, operation := range []string{"read", "write"} {
+		kinds := make(map[string]prometheus.Counter, 3)
+		for _, kind := range []string{"io", "decode", "encode"} {
+			kinds[kind] = websocketErrors.WithLabelValues(operation, kind)
+		}
+		wsErrs[operation] = kinds
+	}
+	storeObs = make(map[string]map[string]map[string]prometheus.Observer, 3)
+	for _, backend := range []string{"idle", "mysql", "kafka"} {
+		operations := make(map[string]map[string]prometheus.Observer, 4)
+		for _, operation := range []string{"store_message", "store_offline", "next_segment_sequence", "store_channel_message"} {
+			results := make(map[string]prometheus.Observer, 2)
+			for _, result := range []string{"success", "error"} {
+				results[result] = storeDuration.WithLabelValues(backend, operation, result)
+			}
+			operations[operation] = results
+		}
+		storeObs[backend] = operations
+	}
+	connGauges = make(map[string]prometheus.Gauge, 2)
+	connTotals = make(map[string]map[string]prometheus.Counter, 2)
+	for _, state := range []string{"temporary", "authenticated"} {
+		connGauges[state] = connections.WithLabelValues(state)
+	}
+	for _, event := range []string{"opened", "closed"} {
+		states := make(map[string]prometheus.Counter, 2)
+		for _, state := range []string{"temporary", "authenticated"} {
+			states[state] = connectionsTotal.WithLabelValues(event, state)
+		}
+		connTotals[event] = states
+	}
+}
+
 func ConnectionOpened() {
-	connections.WithLabelValues("temporary").Inc()
-	connectionsTotal.WithLabelValues("opened", "temporary").Inc()
+	connGauges["temporary"].Inc()
+	connTotals["opened"]["temporary"].Inc()
 }
 
 func ConnectionAuthenticated() {
-	connections.WithLabelValues("temporary").Dec()
-	connections.WithLabelValues("authenticated").Inc()
+	connGauges["temporary"].Dec()
+	connGauges["authenticated"].Inc()
 }
 
 func ConnectionClosed(authenticated bool) {
@@ -107,29 +186,56 @@ func ConnectionClosed(authenticated bool) {
 	if authenticated {
 		state = "authenticated"
 	}
-	connections.WithLabelValues(state).Dec()
-	connectionsTotal.WithLabelValues("closed", state).Inc()
+	connGauges[state].Dec()
+	connTotals["closed"][state].Inc()
 }
 
 func ObserveAuthentication(result string, duration time.Duration) {
+	if counter, ok := authCnt[result]; ok {
+		counter.Inc()
+		authObs[result].Observe(duration.Seconds())
+		return
+	}
 	authTotal.WithLabelValues(result).Inc()
 	authDuration.WithLabelValues(result).Observe(duration.Seconds())
 }
 
 func MessageRead(action string) {
-	messagesTotal.WithLabelValues("in", MetricAction(action)).Inc()
+	action = MetricAction(action)
+	if counter, ok := msgIn[action]; ok {
+		counter.Inc()
+		return
+	}
+	messagesTotal.WithLabelValues("in", action).Inc()
 }
 
 func MessageWritten(action string) {
-	messagesTotal.WithLabelValues("out", MetricAction(action)).Inc()
+	action = MetricAction(action)
+	if counter, ok := msgOut[action]; ok {
+		counter.Inc()
+		return
+	}
+	messagesTotal.WithLabelValues("out", action).Inc()
 }
 
 func ObserveHandler(action string, result string, duration time.Duration) {
-	handlerDuration.WithLabelValues(MetricAction(action), result).Observe(duration.Seconds())
+	action = MetricAction(action)
+	if results, ok := handlerObs[action]; ok {
+		if observer, ok := results[result]; ok {
+			observer.Observe(duration.Seconds())
+			return
+		}
+	}
+	handlerDuration.WithLabelValues(action, result).Observe(duration.Seconds())
 }
 
 func HandlerError(action string) {
-	handlerErrors.WithLabelValues(MetricAction(action)).Inc()
+	action = MetricAction(action)
+	if counter, ok := handlerErrs[action]; ok {
+		counter.Inc()
+		return
+	}
+	handlerErrors.WithLabelValues(action).Inc()
 }
 
 func WorkerPoolRejected() {
@@ -138,7 +244,7 @@ func WorkerPoolRejected() {
 
 func OutboundEnqueued() {
 	outboundQueueMessages.Inc()
-	outboundEnqueueTotal.WithLabelValues("success").Inc()
+	outboundCnt["success"].Inc()
 }
 
 func OutboundDequeued() {
@@ -152,14 +258,20 @@ func OutboundDiscarded(count int) {
 }
 
 func OutboundQueueFull() {
-	outboundEnqueueTotal.WithLabelValues("full").Inc()
+	outboundCnt["full"].Inc()
 }
 
 func OutboundQueueClosed() {
-	outboundEnqueueTotal.WithLabelValues("closed").Inc()
+	outboundCnt["closed"].Inc()
 }
 
 func WebSocketError(operation, kind string) {
+	if kinds, ok := wsErrs[operation]; ok {
+		if counter, ok := kinds[kind]; ok {
+			counter.Inc()
+			return
+		}
+	}
 	websocketErrors.WithLabelValues(operation, kind).Inc()
 }
 
@@ -176,43 +288,58 @@ func ObserveStore(backend, operation string, started time.Time, err error) {
 	if err != nil {
 		result = "error"
 	}
+	if operations, ok := storeObs[backend]; ok {
+		if results, ok := operations[operation]; ok {
+			if observer, ok := results[result]; ok {
+				observer.Observe(time.Since(started).Seconds())
+				return
+			}
+		}
+	}
 	storeDuration.WithLabelValues(backend, operation, result).Observe(time.Since(started).Seconds())
+}
+
+// knownActions is the bounded action label whitelist, shared by MetricAction
+// and the init-time metric child pre-resolution.
+var knownActions = []string{
+	string(messages.ActionHello),
+	string(messages.ActionHeartbeat),
+	string(messages.ActionAuthenticate),
+	string(messages.ActionChatMessage),
+	string(messages.ActionChatMessageResend),
+	string(messages.ActionGroupMessage),
+	string(messages.ActionGroupNotify),
+	string(messages.ActionClientCustom),
+	string(messages.ActionAckRequest),
+	string(messages.ActionAckGroupMsg),
+	string(messages.ActionAckMessage),
+	string(messages.ActionAckNotify),
+	string(messages.AckOffline),
+	string(messages.ActionApiGroupMembers),
+	string(messages.ActionApiSubUserState),
+	string(messages.ActionNotifyError),
+	string(messages.ActionNotifySuccess),
+	string(messages.ActionNotifyKickOut),
+	string(messages.ActionNotifyForbidden),
+	string(messages.ActionNotifyUnauthenticated),
+	string(messages.ActionNotifyUserState),
+	string(messages.ActionNotifyUnknownAction),
+	string(messages.ActionApiFailed),
+	string(messages.ActionApiSuccess),
+	string(messages.ActionInternalOnline),
+	string(messages.ActionInternalOffline),
+	"unknown",
 }
 
 // MetricAction limits action labels to the public protocol and known internal
 // events. Arbitrary client-provided actions are collapsed into "unknown".
 func MetricAction(action string) string {
-	switch messages.Action(action) {
-	case messages.ActionHello,
-		messages.ActionHeartbeat,
-		messages.ActionAuthenticate,
-		messages.ActionChatMessage,
-		messages.ActionChatMessageResend,
-		messages.ActionGroupMessage,
-		messages.ActionGroupNotify,
-		messages.ActionClientCustom,
-		messages.ActionAckRequest,
-		messages.ActionAckGroupMsg,
-		messages.ActionAckMessage,
-		messages.ActionAckNotify,
-		messages.AckOffline,
-		messages.ActionApiGroupMembers,
-		messages.ActionApiSubUserState,
-		messages.ActionNotifyError,
-		messages.ActionNotifySuccess,
-		messages.ActionNotifyKickOut,
-		messages.ActionNotifyForbidden,
-		messages.ActionNotifyUnauthenticated,
-		messages.ActionNotifyUserState,
-		messages.ActionNotifyUnknownAction,
-		messages.ActionApiFailed,
-		messages.ActionApiSuccess,
-		messages.ActionInternalOnline,
-		messages.ActionInternalOffline:
-		return action
-	default:
-		return "unknown"
+	for _, known := range knownActions {
+		if known == action {
+			return action
+		}
 	}
+	return "unknown"
 }
 
 // Handler serves the default Prometheus registry, including Go runtime and
@@ -222,16 +349,24 @@ func Handler() http.Handler {
 }
 
 // ListenAndServe starts a dedicated metrics HTTP server with a private mux.
+// pprof endpoints share the metrics port and must stay behind the same network
+// access restrictions; they expose process internals.
 func ListenAndServe(addr string, port int) error {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", Handler())
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	server := &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", addr, port),
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		// CPU profiles and traces can run longer than a metrics scrape.
+		WriteTimeout: 2 * time.Minute,
+		IdleTimeout:  60 * time.Second,
 	}
 	return server.ListenAndServe()
 }

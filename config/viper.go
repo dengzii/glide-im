@@ -10,12 +10,27 @@ var (
 	Redis     *RedisConf
 	Kafka     *KafkaConf
 	Metrics   *MetricsConf
+	Log       *LogConf
 )
 
 type CommonConf struct {
 	StoreOfflineMessage bool
 	StoreMessageHistory bool
 	SecretKey           string
+	// DisableWorldChannel skips the online/offline broadcast channel. The
+	// channel fans out every presence event to all online users (O(N^2) per
+	// connection wave), which can overwhelm low-bandwidth clients.
+	DisableWorldChannel bool
+	// MaxProcs overrides runtime.GOMAXPROCS. 0 means auto: respect the
+	// GOMAXPROCS environment variable, otherwise clamp to 32 on hosts with
+	// more CPUs. Very large GOMAXPROCS values cause severe scheduler
+	// free-G list contention for connection-heavy workloads.
+	MaxProcs int
+	// DirectDispatch runs message handlers on the connection read goroutine
+	// instead of the worker pool, removing per-message goroutine wakeups.
+	// Only enable when handler latency is small (e.g. idle message store);
+	// a blocking store would stall per-connection reads.
+	DirectDispatch bool
 }
 
 type WsServerConf struct {
@@ -34,6 +49,10 @@ type MetricsConf struct {
 	Enabled bool
 	Addr    string
 	Port    int
+}
+
+type LogConf struct {
+	Level string
 }
 
 type IMRpcServerConf struct {
@@ -86,6 +105,7 @@ func MustLoad() {
 		CommonConf  *CommonConf
 		Kafka       *KafkaConf
 		Metrics     *MetricsConf
+		Log         *LogConf
 	}{}
 
 	err = viper.Unmarshal(&c)
@@ -99,6 +119,13 @@ func MustLoad() {
 	Redis = c.Redis
 	Kafka = c.Kafka
 	Metrics = c.Metrics
+	Log = c.Log
+	if Log == nil {
+		Log = &LogConf{}
+	}
+	if Log.Level == "" {
+		Log.Level = "info"
+	}
 	if Metrics == nil {
 		Metrics = &MetricsConf{Enabled: true}
 	}

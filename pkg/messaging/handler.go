@@ -19,6 +19,10 @@ type MessageHandlerOptions struct {
 
 	// NotifyOnErr true express notify client on server error.
 	NotifyOnErr bool
+
+	// DirectDispatch runs handlers synchronously on the read goroutine; see
+	// Options.DirectDispatch for the trade-off.
+	DirectDispatch bool
 }
 
 // MessageHandlerImpl .
@@ -33,6 +37,7 @@ func NewHandlerWithOptions(gateway gate.Gateway, opts *MessageHandlerOptions) (*
 	impl, err := NewDefaultImpl(&Options{
 		NotifyServerError:     true,
 		MaxMessageConcurrency: 10_0000,
+		DirectDispatch:        opts.DirectDispatch,
 	})
 	if err != nil {
 		return nil, err
@@ -115,6 +120,9 @@ func (d *MessageHandlerImpl) unmarshalData(c *gate.Info, msg *messages.GlideMess
 }
 
 func dispatch2AllDevice(h *MessageInterfaceImpl, uid string, m *messages.GlideMessage) bool {
+	if ud, ok := h.GetClientInterface().(userDispatcher); ok {
+		return ud.EnqueueMessageToUser(uid, m)
+	}
 	devices := []string{"", "1", "2", "3"}
 	for _, device := range devices {
 		id := gate.NewID("", uid, device)

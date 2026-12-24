@@ -124,6 +124,14 @@ type UserClient struct {
 
 	// d holds the injected collaborators (reader/codec/clock).
 	d deps
+
+	// Delivery-ticket cache for the per-message ticket check, guarded by
+	// ticketMu. Lives and dies with the connection; a secret rotation
+	// invalidates it through the secret comparison.
+	ticketMu     sync.Mutex
+	ticketTo     string
+	ticketSecret string
+	ticketVal    string
 }
 
 func defaultClientConfig() *ClientConfig {
@@ -279,7 +287,11 @@ func (c *UserClient) EnqueueMessage(msg *messages.GlideMessage) error {
 	}
 }
 
-// runRead message from client.
+// runRead reads and dispatches messages inline on this goroutine. The previous
+// design pumped reads through a per-connection reader goroutine and a channel,
+// costing two extra goroutine wakeups per message (~8% of server CPU in
+// selectgo at high rates). Blocking reads are unblocked by conn.Close on exit;
+// the client-heartbeat timer is handled by runWrite.
 func (c *UserClient) runRead() {
 	defer func() {
 		if r := recover(); r != nil {
@@ -288,78 +300,41 @@ func (c *UserClient) runRead() {
 		}
 	}()
 
-	readChan, done := c.d.reader.ReadCh(c.conn)
 	var closeReason string
 	for {
-		select {
-		case <-c.closeReadCh:
-			if closeReason == "" {
-				closeReason = "closed initiative"
+		m, err := c.d.reader.Read(c.conn)
+		if err != nil {
+			if messages.IsDecodeError(err) {
+				metrics.WebSocketError("read", "decode")
+				_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionNotifyError, err.Error()))
+				continue
 			}
+			metrics.WebSocketError("read", "io")
+			closeReason = err.Error()
+			c.Exit()
 			goto STOP
-		case <-c.hbC.C():
-			if !c.IsRunning() {
-				goto STOP
-			}
-			cfg := c.getConfig()
-			lost := atomic.AddInt32(&c.hbLost, 1)
-			if int(lost) > cfg.HeartbeatLostLimit {
-				metrics.HeartbeatTimeout()
-				closeReason = "heartbeat lost"
-				c.Exit()
-				goto STOP
-			}
-			resetTimer(c.hbC, cfg.ClientHeartbeatDuration)
-			_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionHeartbeat, nil))
-		case res := <-readChan:
-			if res == nil {
-				closeReason = "readCh closed"
-				c.Exit()
-				goto STOP
-			}
-			if res.err != nil {
-				if messages.IsDecodeError(res.err) {
-					metrics.WebSocketError("read", "decode")
-					_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionNotifyError, res.err.Error()))
-					res.Recycle()
-					continue
-				}
-				metrics.WebSocketError("read", "io")
-				closeReason = res.err.Error()
-				res.Recycle()
-				c.Exit()
-				goto STOP
-			}
-			metrics.MessageRead(res.m.Action)
-			info := c.GetInfo()
-			if info.ID == "" {
-				closeReason = "client not logged"
-				res.Recycle()
-				c.Exit()
-				goto STOP
-			}
-			atomic.StoreInt32(&c.hbLost, 0)
-			cfg := c.getConfig()
-			resetTimer(c.hbC, cfg.ClientHeartbeatDuration)
+		}
+		metrics.MessageRead(m.Action)
+		info := c.GetInfo()
+		if info.ID == "" {
+			closeReason = "client not logged"
+			c.Exit()
+			goto STOP
+		}
+		atomic.StoreInt32(&c.hbLost, 0)
 
-			if res.m.GetAction() == messages.ActionHello {
-				c.handleHello(res.m)
-			} else {
-				c.mu.Lock()
-				h := c.msgHandler
-				c.mu.Unlock()
-				if h != nil {
-					h(&info, res.m)
-				}
+		if m.GetAction() == messages.ActionHello {
+			c.handleHello(m)
+		} else {
+			c.mu.Lock()
+			h := c.msgHandler
+			c.mu.Unlock()
+			if h != nil {
+				h(&info, m)
 			}
-			res.Recycle()
 		}
 	}
 STOP:
-	close(done)
-	if c.hbC != nil {
-		c.hbC.Stop()
-	}
 	logger.I("read exit, reason=%s", closeReason)
 }
 
@@ -408,14 +383,37 @@ func (c *UserClient) runWrite() {
 			}
 			_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionHeartbeat, nil))
 			resetTimer(c.hbS, c.getConfig().ServerHeartbeatDuration)
+		case <-c.hbC.C():
+			// Client-heartbeat loss detection lives here (not in runRead) so
+			// the read path can block on reads without a select, and both
+			// timers have a single owner.
+			if !c.IsRunning() {
+				goto STOP
+			}
+			cfg := c.getConfig()
+			lost := atomic.AddInt32(&c.hbLost, 1)
+			if int(lost) > cfg.HeartbeatLostLimit {
+				metrics.HeartbeatTimeout()
+				closeReason = "heartbeat lost"
+				c.Exit()
+				goto STOP
+			}
+			resetTimer(c.hbC, cfg.ClientHeartbeatDuration)
+			_ = c.EnqueueMessage(messages.NewMessage(0, messages.ActionHeartbeat, nil))
 		case m := <-c.messages:
 			if m == nil {
 				closeReason = "message is nil"
 				c.Exit()
 				goto STOP
 			}
-			if err := c.write2Conn(m); err != nil {
+			sawNil, err := c.writeBatch(m)
+			if err != nil {
 				closeReason = "write error: " + err.Error()
+				c.Exit()
+				goto STOP
+			}
+			if sawNil {
+				closeReason = "message is nil"
 				c.Exit()
 				goto STOP
 			}
@@ -426,8 +424,77 @@ STOP:
 	if c.hbS != nil {
 		c.hbS.Stop()
 	}
+	if c.hbC != nil {
+		c.hbC.Stop()
+	}
 	c.close()
 	logger.D("write exit, addr=%s, reason:%s", c.GetInfo().CliAddr, closeReason)
+}
+
+// writeBatch writes first plus any messages already queued (nonblocking drain,
+// capped) in as few writes as possible. Coalescing only takes what is already
+// queued, so it adds no latency. It reports whether a nil sentinel was drained
+// (the caller must exit) and any write error.
+func (c *UserClient) writeBatch(first *messages.GlideMessage) (bool, error) {
+	const maxBatch = 32
+	var batch [maxBatch]*messages.GlideMessage
+	batch[0] = first
+	n := 1
+	sawNil := false
+	for n < maxBatch {
+		select {
+		case m := <-c.messages:
+			if m == nil {
+				sawNil = true
+			} else {
+				batch[n] = m
+				n++
+			}
+		default:
+			goto WRITE
+		}
+		if sawNil {
+			break
+		}
+	}
+WRITE:
+	var payloads [maxBatch][]byte
+	var actions [maxBatch]string
+	count := 0
+	for _, m := range batch[:n] {
+		atomic.AddInt64(&c.queuedMessage, -1)
+		metrics.OutboundDequeued()
+		b, err := c.d.codec.Encode(m)
+		if err != nil {
+			metrics.WebSocketError("write", "encode")
+			logger.E("serialize output message: %v", err)
+			continue
+		}
+		payloads[count] = b
+		actions[count] = m.Action
+		count++
+	}
+	if count > 0 {
+		var err error
+		if bw, ok := c.conn.(interface{ WriteBatch([][]byte) error }); ok && count > 1 {
+			err = bw.WriteBatch(payloads[:count])
+		} else {
+			for _, p := range payloads[:count] {
+				if err = c.conn.Write(p); err != nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			metrics.WebSocketError("write", "io")
+			logger.D("runWrite error: %s", err.Error())
+			return sawNil, err
+		}
+		for _, action := range actions[:count] {
+			metrics.MessageWritten(action)
+		}
+	}
+	return sawNil, nil
 }
 
 // Exit client. It closes read immediately; for graceful close the write side

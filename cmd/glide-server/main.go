@@ -1,6 +1,10 @@
 package main
 
 import (
+	"hash/fnv"
+	"os"
+	"runtime"
+
 	"github.com/glide-im/glide/config"
 	"github.com/glide-im/glide/im_service/server"
 	"github.com/glide-im/glide/internal/message_store_db"
@@ -11,6 +15,7 @@ import (
 	"github.com/glide-im/glide/pkg/messages"
 	"github.com/glide-im/glide/pkg/messaging"
 	"github.com/glide-im/glide/pkg/metrics"
+	"github.com/glide-im/glide/pkg/mid"
 	"github.com/glide-im/glide/pkg/rpc"
 	"github.com/glide-im/glide/pkg/store"
 	"github.com/glide-im/glide/pkg/subscription/subscription_impl"
@@ -19,6 +24,14 @@ import (
 func main() {
 
 	config.MustLoad()
+	if err := logger.SetLevel(config.Log.Level); err != nil {
+		panic(err)
+	}
+	configureRuntime()
+	// Node-distinct bits for message ID generation (snowflake layout).
+	nodeHash := fnv.New32a()
+	_, _ = nodeHash.Write([]byte(config.WsServer.ID))
+	mid.SetNode(int64(nodeHash.Sum32()))
 
 	if config.Metrics.Enabled {
 		go func() {
@@ -83,6 +96,7 @@ func main() {
 		MessageStore:           cStore,
 		DontInitDefaultHandler: false,
 		NotifyOnErr:            true,
+		DirectDispatch:         config.Common.DirectDispatch,
 	})
 	if err != nil {
 		panic(err)
@@ -111,9 +125,11 @@ func main() {
 		}
 	}()
 
-	err = world_channel.EnableWorldChannel(subscription_impl.NewSubscribeWrap(subscription))
-	if err != nil {
-		panic(err)
+	if !config.Common.DisableWorldChannel {
+		err = world_channel.EnableWorldChannel(subscription_impl.NewSubscribeWrap(subscription))
+		if err != nil {
+			panic(err)
+		}
 	}
 
 	rpcOpts := rpc.ServerOptions{
@@ -126,5 +142,25 @@ func main() {
 	err = server.RunRpcService(&rpcOpts, gateway, subscription)
 	if err != nil {
 		panic(err)
+	}
+}
+
+// configureRuntime bounds GOMAXPROCS. On many-core hosts the default (all CPUs)
+// causes severe scheduler free-G list contention for connection-heavy IM
+// workloads: profiling showed ~60% of CPU spent in runtime.(*lfstack).pop at
+// GOMAXPROCS=768. Explicit config wins, then the environment variable, then a
+// clamp to 32.
+func configureRuntime() {
+	if config.Common.MaxProcs > 0 {
+		runtime.GOMAXPROCS(config.Common.MaxProcs)
+		logger.I("GOMAXPROCS set to %d from CommonConf.MaxProcs", config.Common.MaxProcs)
+		return
+	}
+	if os.Getenv("GOMAXPROCS") != "" {
+		return
+	}
+	if n := runtime.NumCPU(); n > 32 {
+		runtime.GOMAXPROCS(32)
+		logger.I("GOMAXPROCS clamped to 32 (host has %d CPUs); override with CommonConf.MaxProcs or GOMAXPROCS", n)
 	}
 }

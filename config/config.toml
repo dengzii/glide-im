@@ -2,6 +2,12 @@
 StoreMessageHistory = false # 是否保存消息到数据库
 StoreOfflineMessage = false # 是否保存离线消息(用户不在线时保存, 上线后推送并删除)
 SecretKey = "secret_key" # 服务秘钥
+MaxProcs = 0 # GOMAXPROCS：0=自动（尊重环境变量，否则多核机器上限 32，避免调度器争用）
+DisableWorldChannel = false # true 关闭上下线世界频道广播（已批量化，大规模连接风暴时仍可关闭）
+DirectDispatch = false # true 消息处理在读协程同步执行（省每消息两次唤醒；仅适合 idle 存储等低延迟 handler）
+
+[Log]
+Level = "warn" # debug / info / warn / error
 
 [Metrics] # Prometheus
 Enabled = true

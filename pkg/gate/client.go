@@ -28,12 +28,12 @@ type ID string
 
 // NewID2 creates a new ID from the given user id, use the empty gateway id and the empty client type.
 func NewID2(uid string) ID {
-	return ID(strings.Join([]string{"", uid, ""}, idSeparator))
+	return ID(idSeparator + uid + idSeparator)
 }
 
 // NewID creates a new ID from the given user id, gateway id and client type.
 func NewID(gate string, uid string, device string) ID {
-	return ID(strings.Join([]string{gate, uid, device}, idSeparator))
+	return ID(gate + idSeparator + uid + idSeparator + device)
 }
 
 // Device returns the device type of the client, if the client device type is not set, it returns "".
@@ -56,30 +56,30 @@ func (i ID) Gateway() string {
 // names share a prefix are still replaced correctly, and an empty gateway clears
 // the part.
 func (i *ID) SetGateway(gateway string) bool {
-	s := strings.Split(string(*i), idSeparator)
-	if len(s) != 3 {
+	s := string(*i)
+	if strings.Count(s, idSeparator) != 2 {
 		return false
 	}
-	if s[0] == gateway {
+	p := strings.IndexByte(s, idSeparator[0])
+	if s[:p] == gateway {
 		return false
 	}
-	s[0] = gateway
-	*i = ID(strings.Join(s, idSeparator))
+	*i = ID(gateway + s[p:])
 	return true
 }
 
 // SetDevice sets the device type of the client. It reports whether the ID changed.
 // The device part is compared exactly (not by string suffix).
 func (i *ID) SetDevice(device string) bool {
-	s := strings.Split(string(*i), idSeparator)
-	if len(s) != 3 {
+	s := string(*i)
+	if strings.Count(s, idSeparator) != 2 {
 		return false
 	}
-	if s[2] == device {
+	p := strings.LastIndexByte(s, idSeparator[0])
+	if s[p+1:] == device {
 		return false
 	}
-	s[2] = device
-	*i = ID(strings.Join(s, idSeparator))
+	*i = ID(s[:p+1] + device)
 	return true
 }
 
@@ -95,12 +95,27 @@ func (i ID) Equals(other ID) bool {
 	return i.UID() == other.UID() && i.Device() == other.Device()
 }
 
+// getPart returns the index-th separator-delimited part without allocating.
+// It matches strings.Split semantics: the part exists only if at least index
+// separators precede it; extra separators beyond three parts are tolerated.
 func (i ID) getPart(index int) string {
-	s := strings.Split(string(i), idSeparator)
-	if index < 0 || index >= len(s) {
+	if index < 0 {
 		return ""
 	}
-	return s[index]
+	s := string(i)
+	start := 0
+	for n := 0; n < index; n++ {
+		p := strings.IndexByte(s[start:], idSeparator[0])
+		if p < 0 {
+			return ""
+		}
+		start += p + 1
+	}
+	end := strings.IndexByte(s[start:], idSeparator[0])
+	if end < 0 {
+		return s[start:]
+	}
+	return s[start : start+end]
 }
 
 // Info represents a client's information.
