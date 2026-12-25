@@ -5,6 +5,8 @@ import (
 	"github.com/smallnest/rpcx/share"
 )
 
+// ExtraContext attaches rpcx request and response metadata to a context.
+// The Put methods mutate the context's metadata maps and return c for chaining.
 type ExtraContext struct {
 	context.Context
 }

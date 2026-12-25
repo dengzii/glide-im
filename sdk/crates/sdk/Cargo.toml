@@ -1,0 +1,41 @@
+[package]
+name = "glide-im-sdk"
+description = "Glide IM full client SDK for Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "glide_sdk"
+
+[features]
+default = ["reconnect"]
+# Automatic reconnection with credential renewal, provided by
+# `glide-im-connection`. Off, a client keeps a single connection.
+reconnect = ["dep:glide-im-connection"]
+# SQLite message store, provided by `glide-im-store`.
+sqlite = ["glide-im-store/sqlite"]
+
+[dependencies]
+glide-im-core = { workspace = true, features = ["ws"] }
+glide-im-connection = { workspace = true, optional = true }
+glide-im-store = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+
+[dev-dependencies]
+futures-util = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+
+# Needs the SQLite store and automatic reconnection.
+[[example]]
+name = "full_client"
+required-features = ["sqlite", "reconnect"]
+
+[lints]
+workspace = true

@@ -6,7 +6,8 @@ import (
 	"github.com/glide-im/glide/pkg/messages"
 )
 
-// handleChatMessage 分发用户单聊消息
+// handleChatMessage persists new direct messages, acknowledges the sender, and
+// forwards the message to every online device of the recipient or to offline storage.
 func (d *MessageHandlerImpl) handleChatMessage(c *gate.Info, m *messages.GlideMessage) error {
 	msg := new(messages.ChatMessage)
 	if !d.unmarshalData(c, m, msg) {
@@ -15,16 +16,17 @@ func (d *MessageHandlerImpl) handleChatMessage(c *gate.Info, m *messages.GlideMe
 	msg.From = c.ID.UID()
 	msg.To = m.To
 
+	// Only an initial send with no server ID enters the initial-store path;
+	// resend handling must not create a second stored copy.
 	if msg.Mid == 0 && m.Action != messages.ActionChatMessageResend {
-		// 当客户端发送一条 mid 为 0 的消息时表示这条消息未被服务端收到过, 或客户端未收到服务端的确认回执
 		err := d.store.StoreMessage(msg)
 		if err != nil {
 			logger.E("store chat message error %v", err)
 			return err
 		}
 	}
-	// sender resend message to receiver, server has already acked it
-	// does the server should not ack it again ?
+	// Acknowledge every attempt after the storage decision so a client retry can
+	// complete even when the original message was already processed.
 	err := d.ackChatMessage(c, msg)
 	if err != nil {
 		logger.E("ack chat message error %v", err)
@@ -69,7 +71,7 @@ func (d *MessageHandlerImpl) ackChatMessage(c *gate.Info, msg *messages.ChatMess
 	return d.def.GetClientInterface().EnqueueMessage(c.ID, ack)
 }
 
-// dispatchOffline 接收者不在线, 离线推送
+// dispatchOffline persists a message whose recipient has no online device.
 func (d *MessageHandlerImpl) dispatchOffline(c *gate.Info, message *messages.ChatMessage) error {
 	logger.D("dispatch offline message %v %v", c.ID, message)
 	err := d.store.StoreOffline(message)
@@ -80,7 +82,7 @@ func (d *MessageHandlerImpl) dispatchOffline(c *gate.Info, message *messages.Cha
 	return nil
 }
 
-// dispatchOnline 接收者在线, 直接投递消息
+// dispatchOnline enqueues a direct message on the specified client connection.
 func (d *MessageHandlerImpl) dispatchOnline(c *gate.Info, msg *messages.ChatMessage) error {
 	receiverMsg := msg
 	msg.From = c.ID.UID()

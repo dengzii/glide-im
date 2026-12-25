@@ -23,8 +23,8 @@ func SetMessageReader(s MessageReader) {
 	}
 }
 
-// recyclePool 回收池, 减少临时对象, 回收复用 readerRes. sync.Pool is safe for
-// concurrent use, so it is fine to share it process-wide.
+// recyclePool reuses readerRes values to reduce allocations on the read path.
+// A result must be recycled only after its consumer has finished using it.
 var recyclePool = sync.Pool{
 	New: func() interface{} { return &readerRes{} },
 }
@@ -34,20 +34,22 @@ type readerRes struct {
 	m   *messages.GlideMessage
 }
 
-// Recycle 回收当前对象, 一定要在用完后调用这个方法, 否则无法回收
+// Recycle clears the result and returns it to the pool. The caller must not use
+// the result or its message after calling Recycle.
 func (r *readerRes) Recycle() {
 	r.m = nil
 	r.err = nil
 	recyclePool.Put(r)
 }
 
-// MessageReader 表示一个从连接中(Connection)读取消息的读取者, 可以用于定义如何从连接中读取并解析消息.
+// MessageReader reads and decodes transport messages from a Connection.
 type MessageReader interface {
-
-	// Read 阻塞读取, 会阻塞当前协程
+	// Read blocks until a message is available or the connection returns an error.
 	Read(conn conn.Connection) (*messages.GlideMessage, error)
 
-	// ReadCh 返回两个管道, 第一个用于读取内容, 第二个用于停止读取(close 它).
+	// ReadCh starts asynchronous reads. The first channel yields results and the
+	// second signals the reader to stop when closed. Each result must be recycled
+	// after use; callers must not recycle the same result more than once.
 	ReadCh(conn conn.Connection) (<-chan *readerRes, chan<- interface{})
 }
 
@@ -102,7 +104,7 @@ func (d *defaultReader) ReadCh(conn conn.Connection) (<-chan *readerRes, chan<- 
 }
 
 func (d *defaultReader) Read(conn conn.Connection) (*messages.GlideMessage, error) {
-	// TODO 2021-12-3 校验数据包
+	// TODO: Validate the decoded envelope before dispatching it to handlers.
 	data, err := conn.Read()
 	if err != nil {
 		return nil, err

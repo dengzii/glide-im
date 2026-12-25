@@ -12,12 +12,15 @@ const (
 	c2_32 uint32 = 0x1b873593
 )
 
+// SHA1 returns the lowercase hexadecimal SHA-1 digest of str. It is used for
+// protocol-compatible ticket derivation, not for password storage.
 func SHA1(str string) string {
 	h := sha1.New()
 	_, _ = h.Write([]byte(str))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// Hash computes the 32-bit MurmurHash3 digest of data using seed.
 func Hash(data []byte, seed uint32) uint32 {
 
 	h1 := seed

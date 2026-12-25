@@ -5,10 +5,10 @@ import (
 	"github.com/glide-im/glide/pkg/logger"
 	"github.com/glide-im/glide/pkg/messages"
 	"github.com/glide-im/glide/pkg/subscription"
-	"github.com/glide-im/glide/pkg/subscription/subscription_impl"
 )
 
-// handleGroupMsg 分发群消息
+// handleGroupMsg publishes a channel message. The channel assigns its sequence,
+// persists it, and queues it for fan-out before this handler acknowledges the sender.
 func (d *MessageHandlerImpl) handleGroupMsg(c *gate.Info, msg *messages.GlideMessage) error {
 
 	id := subscription.ChanID(msg.To)
@@ -19,10 +19,10 @@ func (d *MessageHandlerImpl) handleGroupMsg(c *gate.Info, msg *messages.GlideMes
 		return e
 	}
 
-	m := subscription_impl.PublishMessage{
+	m := subscription.PublishMessage{
 		From:    subscription.SubscriberID(msg.From),
 		Message: msg,
-		Type:    subscription_impl.TypeMessage,
+		Type:    subscription.TypeMessage,
 	}
 	err := d.def.GetGroupInterface().PublishMessage(id, &m)
 

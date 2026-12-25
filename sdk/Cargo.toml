@@ -1,16 +1,20 @@
-[package]
-name = "glide-im-sdk"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Cross-platform Rust client SDK for Glide IM"
 license = "MIT"
+repository = "https://github.com/glide-im/glide"
 
-[lib]
-name = "glide_sdk"
-crate-type = ["rlib", "cdylib"]
-
-[dependencies]
+[workspace.dependencies]
+glide-im-proto = { path = "crates/proto" }
+glide-im-core = { path = "crates/core", default-features = false }
+glide-im-connection = { path = "crates/connection" }
+glide-im-store = { path = "crates/store" }
+glide-im-sdk = { path = "crates/sdk", default-features = false }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -20,11 +24,8 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4"] }
 
-[dev-dependencies]
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
-
-[lints.rust]
+[workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 unwrap_used = "warn"

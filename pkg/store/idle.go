@@ -6,6 +6,7 @@ import (
 
 var _ MessageStore = &IdleMessageStore{}
 
+// IdleMessageStore discards all messages. It is useful when persistence is disabled.
 type IdleMessageStore struct {
 }
 

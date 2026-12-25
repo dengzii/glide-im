@@ -2,7 +2,6 @@ package world_channel
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -11,13 +10,12 @@ import (
 	"github.com/glide-im/glide/pkg/gate"
 	"github.com/glide-im/glide/pkg/messages"
 	"github.com/glide-im/glide/pkg/subscription"
-	"github.com/glide-im/glide/pkg/subscription/subscription_impl"
 )
 
 type recordingWorldSubscription struct {
 	mu          sync.Mutex
 	subscribers map[subscription.SubscriberID]bool
-	published   []subscription.Message
+	published   []*subscription.PublishMessage
 }
 
 func newRecordingWorldSubscription() *recordingWorldSubscription {
@@ -39,7 +37,7 @@ func (s *recordingWorldSubscription) UnSubscribe(_ subscription.ChanID, id subsc
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.subscribers[id] {
-		return errors.New(subscription.ErrNotSubscribed)
+		return subscription.ErrNotSubscribed
 	}
 	delete(s.subscribers, id)
 	return nil
@@ -53,7 +51,7 @@ func (s *recordingWorldSubscription) RemoveChannel(subscription.ChanID) error { 
 func (s *recordingWorldSubscription) UpdateChannel(subscription.ChanID, *subscription.ChanInfo) error {
 	return nil
 }
-func (s *recordingWorldSubscription) Publish(_ subscription.ChanID, msg subscription.Message) error {
+func (s *recordingWorldSubscription) Publish(_ subscription.ChanID, msg *subscription.PublishMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.published = append(s.published, msg)
@@ -74,7 +72,7 @@ func (s *recordingWorldSubscription) publishCount() int {
 
 // resetPresenceState stops any pending batch timer so tests do not leak
 // flushes into each other.
-func resetPresenceState(t *testing.T, previous subscription_impl.SubscribeWrap) {
+func resetPresenceState(t *testing.T, previous subscription.SubscribeWrap) {
 	t.Cleanup(func() {
 		presenceMu.Lock()
 		if batchTimer != nil {
@@ -136,10 +134,7 @@ func TestPresenceEventsAreBatched(t *testing.T) {
 	recorder.mu.Lock()
 	published := recorder.published[0]
 	recorder.mu.Unlock()
-	pm, ok := published.(*subscription_impl.PublishMessage)
-	if !ok {
-		t.Fatalf("unexpected publish type %T", published)
-	}
+	pm := published
 	var cm messages.ChatMessage
 	if err := pm.Message.Data.Deserialize(&cm); err != nil {
 		t.Fatal(err)

@@ -5,21 +5,22 @@ import (
 	"github.com/glide-im/glide/pkg/subscription"
 )
 
-// MessageStore is a store for messages, used to store chat messages in messaging.Interface, its many be called multiple times,
-// but only the last updates will be stored.
+// MessageStore persists direct-chat messages and records messages that could not
+// be delivered immediately. StoreMessage may assign the server-side message ID.
 type MessageStore interface {
-
-	// StoreMessage stores chat message to database
+	// StoreMessage stores a direct-chat message.
 	StoreMessage(message *messages.ChatMessage) error
 
+	// StoreOffline records a message for later delivery to an offline recipient.
 	StoreOffline(message *messages.ChatMessage) error
 }
 
+// SubscriptionStore persists channel messages and allocates channel sequences.
 type SubscriptionStore interface {
-
-	// NextSegmentSequence return the next segment of specified channel, and segment length.
+	// NextSegmentSequence reserves a sequence segment for a channel and returns
+	// its starting sequence and length. Implementations must not overlap segments.
 	NextSegmentSequence(id subscription.ChanID, info subscription.ChanInfo) (int64, int64, error)
 
-	// StoreChannelMessage stores a published message.
+	// StoreChannelMessage stores a published channel message.
 	StoreChannelMessage(ch subscription.ChanID, msg *messages.ChatMessage) error
 }

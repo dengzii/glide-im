@@ -39,6 +39,8 @@ const (
 	ActionInternalOffline = "internal.offline"
 )
 
+// IsInternal reports whether the action is a gateway-generated lifecycle event
+// rather than a client-originated request.
 func (a Action) IsInternal() bool {
 	return strings.HasPrefix(string(a), "internal.")
 }

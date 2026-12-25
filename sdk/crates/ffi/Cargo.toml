@@ -1,0 +1,34 @@
+[package]
+name = "glide-im-ffi"
+description = "Blocking C ABI for the Glide IM client SDK"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# The library name is the published binary name: glide_sdk_ffi.dll,
+# libglide_sdk_ffi.so and libglide_sdk_ffi.dylib. The suffix separates the C
+# ABI library from the Rust crate `glide_sdk`.
+name = "glide_sdk_ffi"
+crate-type = ["cdylib"]
+
+[features]
+default = ["sqlite"]
+# Accepts `store_path` in the configuration passed to
+# `glide_client_connect_with_config`.
+sqlite = ["glide-im-sdk/sqlite"]
+
+[dependencies]
+glide-im-sdk = { workspace = true, default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+futures-util = { workspace = true }
+tokio-tungstenite = { workspace = true }
+
+[lints]
+workspace = true

@@ -12,25 +12,28 @@ var (
 	ErrReadTimeout      = errors.New("i/o timeout")
 )
 
+// ConnectionInfo describes the remote endpoint of a connection.
 type ConnectionInfo struct {
 	Ip   string
 	Port int
 	Addr string
 }
 
-// Connection expression a network keep-alive connection, WebSocket, tcp etc
+// Connection is a message-oriented network connection, such as WebSocket or TCP.
+// Implementations return one complete message payload from each Read call.
 type Connection interface {
-	// Write message to the connection.
+	// Write sends one complete message payload.
 	Write(data []byte) error
-	// Read message from the connection.
+	// Read blocks until a complete message payload is available.
 	Read() ([]byte, error)
-	// Close the connection.
+	// Close closes the connection and unblocks pending I/O.
 	Close() error
-	// GetConnInfo return the connection info
+	// GetConnInfo returns information about the remote endpoint.
 	GetConnInfo() *ConnectionInfo
 }
 
-// ConnectionProxy expression a binder of Connection.
+// ConnectionProxy delegates to a Connection and adds optional capabilities,
+// such as batched writes, without changing the Connection interface.
 type ConnectionProxy struct {
 	conn Connection
 }
@@ -39,9 +42,9 @@ func (c ConnectionProxy) Write(data []byte) error {
 	return c.conn.Write(data)
 }
 
-// WriteBatch writes multiple pre-encoded frames in one operation when the
-// underlying connection supports it; otherwise it falls back to per-frame
-// writes.
+// WriteBatch uses the underlying connection's batch capability when available;
+// otherwise it writes payloads sequentially. If a fallback write fails, later
+// payloads are not attempted and the error is returned.
 func (c ConnectionProxy) WriteBatch(payloads [][]byte) error {
 	if bw, ok := c.conn.(interface{ WriteBatch([][]byte) error }); ok {
 		return bw.WriteBatch(payloads)

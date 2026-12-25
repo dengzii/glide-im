@@ -6,6 +6,8 @@ import (
 	"github.com/glide-im/glide/pkg/messages"
 )
 
+// KafkaConsumer consumes direct, offline, and channel message topics and invokes
+// the corresponding callback after decoding each record.
 type KafkaConsumer struct {
 	consumer  sarama.Consumer
 	cf        func(m *messages.ChatMessage)
@@ -13,6 +15,9 @@ type KafkaConsumer struct {
 	channelCf func(m *messages.ChatMessage)
 }
 
+// NewKafkaConsumer connects to Kafka and starts consuming from the newest offset
+// of every partition. Callbacks may be installed immediately after construction;
+// records received before then are decoded but not dispatched.
 func NewKafkaConsumer(address []string) (*KafkaConsumer, error) {
 
 	consumer, err := sarama.NewConsumer(address, sarama.NewConfig())
@@ -104,14 +109,17 @@ func (c *KafkaConsumer) Close() error {
 	return c.consumer.Close()
 }
 
+// ConsumeChatMessage sets the callback for subsequently decoded direct messages.
 func (c *KafkaConsumer) ConsumeChatMessage(cf func(m *messages.ChatMessage)) {
 	c.cf = cf
 }
 
+// ConsumeChannelMessage sets the callback for subsequently decoded channel messages.
 func (c *KafkaConsumer) ConsumeChannelMessage(cf func(m *messages.ChatMessage)) {
 	c.channelCf = cf
 }
 
+// ConsumeOfflineMessage sets the callback for subsequently decoded offline messages.
 func (c *KafkaConsumer) ConsumeOfflineMessage(cf func(m *messages.ChatMessage)) {
 	c.offlineCf = cf
 }

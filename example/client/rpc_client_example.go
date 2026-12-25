@@ -1,11 +1,11 @@
 package main
 
 import (
-	"github.com/glide-im/glide/im_service/client"
 	"github.com/glide-im/glide/pkg/gate"
+	"github.com/glide-im/glide/pkg/imclient"
 	"github.com/glide-im/glide/pkg/messages"
 	"github.com/glide-im/glide/pkg/rpc"
-	"github.com/glide-im/glide/pkg/subscription/subscription_impl"
+	"github.com/glide-im/glide/pkg/subscription"
 )
 
 /// 如何控制消息服务器, 用户连接, 发布订阅接口
@@ -30,7 +30,7 @@ func RpcGatewayClientUpdateClient() {
 		Port: 8092,
 		Name: "im_rpc_server",
 	}
-	cli, err := client.NewGatewayRpcImpl(options)
+	cli, err := imclient.NewGatewayRpcImpl(options)
 
 	defer cli.Close()
 	if err != nil {
@@ -55,7 +55,7 @@ func RpcGatewayClientExample() {
 	}
 
 	// 创建消息网关接口客户端
-	cli, err := client.NewGatewayRpcImpl(options)
+	cli, err := imclient.NewGatewayRpcImpl(options)
 	// 长时间不用完记得关闭
 	defer cli.Close()
 	if err != nil {
@@ -85,7 +85,7 @@ func RpcSubscriberClientExample() {
 		Port: 8092,
 		Name: "im_rpc_server",
 	}
-	cli, err := client.NewSubscriptionRpcImpl(options)
+	cli, err := imclient.NewSubscriptionRpcImpl(options)
 	defer cli.Close()
 	if err != nil {
 		panic(err)
@@ -100,8 +100,8 @@ func RpcSubscriberClientExample() {
 	//}
 
 	// 用户订阅某个频道的消息(用户上线, 开始接受群消息)
-	err = cli.Subscribe("1", "1", &subscription_impl.SubscriberOptions{
-		Perm: subscription_impl.PermRead | subscription_impl.PermWrite,
+	err = cli.Subscribe("1", "1", &subscription.SubscriberOptions{
+		Perm: subscription.PermRead | subscription.PermWrite,
 	})
 	if err != nil {
 		panic(err)
@@ -110,10 +110,10 @@ func RpcSubscriberClientExample() {
 	// 移除指定 id 频道 (解散群, 删除频道等)
 	_ = cli.RemoveChannel("1")
 
-	msg := &subscription_impl.PublishMessage{
+	msg := &subscription.PublishMessage{
 		From:    "1",
 		Seq:     1,
-		Type:    subscription_impl.TypeMessage,
+		Type:    subscription.TypeMessage,
 		Message: messages.NewMessage(0, "1", &messages.ChatMessage{}),
 	}
 	// 推送消息到指定频道 (发送一条系统消息, 群通知等)

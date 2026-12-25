@@ -18,10 +18,14 @@ const (
 var _ MessageStore = &KafkaMessageStore{}
 var _ SubscriptionStore = &KafkaMessageStore{}
 
+// KafkaMessageStore asynchronously publishes storage operations to Kafka. A nil
+// return means the record was accepted by the producer, not that it was committed
+// by the broker; producer errors are reported through sarama's error channel.
 type KafkaMessageStore struct {
 	producer sarama.AsyncProducer
 }
 
+// NewKafkaProducer creates an asynchronous producer for all Glide storage topics.
 func NewKafkaProducer(address []string) (*KafkaMessageStore, error) {
 
 	config := sarama.NewConfig()
@@ -99,6 +103,8 @@ func (k *KafkaMessageStore) StoreChannelMessage(ch subscription.ChanID, m *messa
 	return nil
 }
 
+// StoreMessage assigns a server ID when needed and asynchronously enqueues the
+// message for persistent storage. A resend with an existing Mid retains that ID.
 func (k *KafkaMessageStore) StoreMessage(message *messages.ChatMessage) error {
 	if message.Mid == 0 {
 		message.Mid = mid.Next()

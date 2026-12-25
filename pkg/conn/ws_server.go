@@ -11,6 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// WsServerOptions controls the deadlines applied to each WebSocket read and write.
 type WsServerOptions struct {
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
@@ -23,7 +24,8 @@ type WsServer struct {
 	httpSrv  *http.Server
 }
 
-// NewWsServer options can be nil, use default value when nil.
+// NewWsServer creates a WebSocket server listening on the /ws endpoint.
+// Nil options select the default read and write timeouts.
 func NewWsServer(options *WsServerOptions) *WsServer {
 
 	if options == nil {

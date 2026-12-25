@@ -8,10 +8,12 @@ import (
 	"time"
 )
 
+// BaseServicePath is the etcd namespace shared by Glide RPC services.
 const (
 	BaseServicePath = "/im_service"
 )
 
+// ServerOptions configures the RPC listener and optional etcd service registration.
 type ServerOptions struct {
 	Name           string
 	Network        string
@@ -31,6 +33,7 @@ type BaseServer struct {
 	id           string
 }
 
+// NewBaseServer creates an RPC server with an optional etcd registration plugin.
 func NewBaseServer(options *ServerOptions) *BaseServer {
 	ret := &BaseServer{
 		Srv: server.NewServer(),
@@ -60,12 +63,15 @@ func (s *BaseServer) GetServerID() string {
 	return s.id
 }
 
+// Register queues a named service registration to be applied by Run.
 func (s *BaseServer) Register(name string, sv interface{}) {
 	s.reg = append(s.reg, func(srv *BaseServer) error {
 		return srv.Srv.RegisterName(name, sv, "")
 	})
 }
 
+// Run registers deferred services, starts etcd registration when configured,
+// and blocks while serving the configured network address.
 func (s *BaseServer) Run() error {
 
 	addr := fmt.Sprintf("%s:%d", s.Options.Addr, s.Options.Port)

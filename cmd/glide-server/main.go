@@ -6,7 +6,7 @@ import (
 	"runtime"
 
 	"github.com/glide-im/glide/config"
-	"github.com/glide-im/glide/im_service/server"
+	"github.com/glide-im/glide/internal/imrpc"
 	"github.com/glide-im/glide/internal/message_store_db"
 	"github.com/glide-im/glide/internal/pkg/db"
 	"github.com/glide-im/glide/internal/world_channel"
@@ -18,7 +18,7 @@ import (
 	"github.com/glide-im/glide/pkg/mid"
 	"github.com/glide-im/glide/pkg/rpc"
 	"github.com/glide-im/glide/pkg/store"
-	"github.com/glide-im/glide/pkg/subscription/subscription_impl"
+	"github.com/glide-im/glide/pkg/subscription"
 )
 
 func main() {
@@ -103,10 +103,21 @@ func main() {
 	}
 	messaging.StoreOfflineMessage = config.Common.StoreOfflineMessage
 
-	subscription := subscription_impl.NewSubscription(sStore, sStore)
-	subscription.SetGateInterface(gateway)
+	subscriptionService, err := subscription.NewSubscriptionWithOptions(subscription.Options{
+		Gateway:       gateway,
+		MessageStore:  sStore,
+		SequenceStore: sStore,
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer func() {
+		if closeErr := subscriptionService.Close(); closeErr != nil {
+			logger.E("close subscription service: %v", closeErr)
+		}
+	}()
 
-	handler.SetSubscription(subscription)
+	handler.SetSubscription(subscriptionService)
 	handler.SetGate(gateway)
 
 	go func() {
@@ -126,7 +137,7 @@ func main() {
 	}()
 
 	if !config.Common.DisableWorldChannel {
-		err = world_channel.EnableWorldChannel(subscription_impl.NewSubscribeWrap(subscription))
+		err = world_channel.EnableWorldChannel(subscription.NewSubscribeWrap(subscriptionService))
 		if err != nil {
 			panic(err)
 		}
@@ -139,7 +150,7 @@ func main() {
 		Port:    config.IMService.Port,
 	}
 	logger.D("rpc %s listening on %s %s:%d", rpcOpts.Name, rpcOpts.Network, rpcOpts.Addr, rpcOpts.Port)
-	err = server.RunRpcService(&rpcOpts, gateway, subscription)
+	err = imrpc.RunRpcService(&rpcOpts, gateway, subscriptionService)
 	if err != nil {
 		panic(err)
 	}

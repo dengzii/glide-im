@@ -28,8 +28,8 @@ func IsClientNotExist(err error) bool {
 	return errors.Is(err, ErrClientNotExist) || matchErrMsg(err, errClientNotExist)
 }
 
-// IsIDAlreadyExist returns true if the error is caused by the ID of the client already exist.
-// Returns when SetClientID is called with the existing new ID.
+// IsIDAlreadyExist reports whether err indicates that a requested client ID is
+// already registered, including errors reconstructed across RPC boundaries.
 func IsIDAlreadyExist(err error) bool {
 	return errors.Is(err, ErrClientAlreadyExist) || matchErrMsg(err, errClientAlreadyExist)
 }

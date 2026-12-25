@@ -9,8 +9,8 @@ services:
       - "8092:8092" # RPC 管理接口，仅供业务 API 服务调用，生产环境请限制来源
       - "127.0.0.1:9090:9090" # Prometheus；其他容器也可通过 im:9090 抓取
     volumes:
-      - ./deploy/config.toml:/app/config/config.toml:ro
-    # 开启消息存储（deploy/config.toml 中 StoreMessageHistory=true）时，
+      - ./config/config.docker.toml:/app/config/config.toml:ro
+    # 开启消息存储（config/config.docker.toml 中 StoreMessageHistory=true）时，
     # 取消下面注释，并用 --profile storage 启动 MySQL/Redis：
     # depends_on:
     #   mysql:

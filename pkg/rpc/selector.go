@@ -7,6 +7,9 @@ import (
 	"github.com/smallnest/rpcx/share"
 )
 
+// selector applies explicit request routing before round-robin selection:
+// ExtraTarget selects a service address and ExtraTag selects a tagged address.
+// Invalid or unavailable routes fall back to the round-robin selector.
 type selector struct {
 	services map[string]string
 	round    client.Selector
@@ -44,6 +47,8 @@ func (r *selector) Select(ctx context.Context, servicePath, serviceMethod string
 	return r.round.Select(ctx, servicePath, serviceMethod, args)
 }
 
+// UpdateServer refreshes both round-robin candidates and the address registry
+// used by explicit target and tag routes.
 func (r *selector) UpdateServer(servers map[string]string) {
 	r.round.UpdateServer(servers)
 	for k, v := range servers {

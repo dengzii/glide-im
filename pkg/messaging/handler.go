@@ -11,13 +11,13 @@ import (
 var _ Messaging = (*MessageHandlerImpl)(nil)
 
 type MessageHandlerOptions struct {
-	// MessageStore chat message store
+	// MessageStore persists direct-chat and offline messages.
 	MessageStore store.MessageStore
 
-	// DontInitDefaultHandler true will not init default action offlineMessageHandler, MessageHandlerImpl.InitDefaultHandler
+	// DontInitDefaultHandler disables registration of the built-in action handlers.
 	DontInitDefaultHandler bool
 
-	// NotifyOnErr true express notify client on server error.
+	// NotifyOnErr controls whether handler errors are sent to the client.
 	NotifyOnErr bool
 
 	// DirectDispatch runs handlers synchronously on the read goroutine; see
@@ -25,7 +25,8 @@ type MessageHandlerOptions struct {
 	DirectDispatch bool
 }
 
-// MessageHandlerImpl .
+// MessageHandlerImpl wires the built-in action handlers, message store, and
+// presence subscriptions into a MessageInterfaceImpl dispatcher.
 type MessageHandlerImpl struct {
 	def   *MessageInterfaceImpl
 	store store.MessageStore
@@ -55,9 +56,9 @@ func NewHandlerWithOptions(gateway gate.Gateway, opts *MessageHandlerOptions) (*
 	return ret, nil
 }
 
-// InitDefaultHandler
-// 初始化 message.Action 对应的默认 Handler, 部分类型的 Action 才有默认 Handler, 若要修改特定 Action 的默认 Handler 则可以在
-// callback 回调中返回你需要的即可, callback 参数 fn 既是该 action 对的默认 Handler.
+// InitDefaultHandler registers the built-in handlers for supported actions.
+// The optional callback can wrap or replace each action's default handler before
+// it is added to the chain.
 func (d *MessageHandlerImpl) InitDefaultHandler(callback func(action messages.Action, fn HandlerFunc) HandlerFunc) {
 
 	m := map[messages.Action]HandlerFunc{

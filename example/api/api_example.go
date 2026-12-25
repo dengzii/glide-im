@@ -5,18 +5,17 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/glide-im/glide/im_service/client"
 	"github.com/glide-im/glide/pkg/gate"
+	"github.com/glide-im/glide/pkg/imclient"
 	"github.com/glide-im/glide/pkg/rpc"
 	"github.com/glide-im/glide/pkg/subscription"
-	"github.com/glide-im/glide/pkg/subscription/subscription_impl"
 )
 
-var imServiceRpcCli *client.Client
+var imServiceRpcCli *imclient.Client
 
 func initialize() {
 	var err error
-	imServiceRpcCli, err = client.NewClient(&rpc.ClientOptions{
+	imServiceRpcCli, err = imclient.NewClient(&rpc.ClientOptions{
 		Addr: "127.0.0.1",
 		Port: 8092,
 		Name: "im_rpc_server",
@@ -68,7 +67,7 @@ func ExampleCreateGroup(channelId, adminId string) {
 
 	// 添加创建者到频道
 	err = imServiceRpcCli.Subscribe(subscription.ChanID(channelId), subscription.SubscriberID(adminId),
-		&subscription_impl.SubscriberOptions{Perm: subscription_impl.PermAdmin})
+		&subscription.SubscriberOptions{Perm: subscription.PermAdmin})
 	if err != nil {
 		panic(err)
 	}
@@ -79,7 +78,7 @@ func ExampleCreateGroup(channelId, adminId string) {
 func ExampleAddMember(channelId, memberId string) {
 
 	err := imServiceRpcCli.Subscribe(subscription.ChanID(channelId), subscription.SubscriberID(memberId),
-		&subscription_impl.SubscriberOptions{Perm: subscription_impl.PermRead})
+		&subscription.SubscriberOptions{Perm: subscription.PermRead})
 	if err != nil {
 		panic(err)
 	}

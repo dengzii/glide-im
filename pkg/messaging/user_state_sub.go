@@ -17,6 +17,9 @@ type StateSubscribeData struct {
 	Uids []string `json:"uids,omitempty"`
 }
 
+// UserState tracks bidirectional presence subscriptions. subscribers maps a
+// target user to interested users, while mySubs records each user's targets so
+// an offline user can be removed from all target lists.
 type UserState struct {
 	subscribers map[string]map[string]byte
 	mySubs      map[string]map[string]byte

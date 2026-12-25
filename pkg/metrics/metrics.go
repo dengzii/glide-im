@@ -91,6 +91,26 @@ var (
 		Help:      "Message and subscription store operation duration.",
 		Buckets:   []float64{0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
 	}, []string{"backend", "operation", "result"})
+	channelQueueMessages = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "channel_queue_messages",
+		Help:      "Aggregate number of reserved channel publication slots.",
+	})
+	channelPublishTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "channel_publish_total",
+		Help:      "Channel publication attempts by bounded result.",
+	}, []string{"result"})
+	channelDeliveryTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "channel_delivery_total",
+		Help:      "Channel fan-out results by bounded result.",
+	}, []string{"result"})
+	channelNotificationFailures = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "channel_notification_failures_total",
+		Help:      "Best-effort membership notification failures.",
+	})
 )
 
 // Pre-resolved metric children. WithLabelValues takes the vector mutex and
@@ -99,17 +119,19 @@ var (
 // are created once at init and read lock-free afterwards. Maps are never
 // written after init. Unexpected label values fall back to WithLabelValues.
 var (
-	msgIn       map[string]prometheus.Counter
-	msgOut      map[string]prometheus.Counter
-	handlerObs  map[string]map[string]prometheus.Observer
-	handlerErrs map[string]prometheus.Counter
-	authCnt     map[string]prometheus.Counter
-	authObs     map[string]prometheus.Observer
-	outboundCnt map[string]prometheus.Counter
-	wsErrs      map[string]map[string]prometheus.Counter
-	storeObs    map[string]map[string]map[string]prometheus.Observer
-	connGauges  map[string]prometheus.Gauge
-	connTotals  map[string]map[string]prometheus.Counter
+	msgIn              map[string]prometheus.Counter
+	msgOut             map[string]prometheus.Counter
+	handlerObs         map[string]map[string]prometheus.Observer
+	handlerErrs        map[string]prometheus.Counter
+	authCnt            map[string]prometheus.Counter
+	authObs            map[string]prometheus.Observer
+	outboundCnt        map[string]prometheus.Counter
+	wsErrs             map[string]map[string]prometheus.Counter
+	storeObs           map[string]map[string]map[string]prometheus.Observer
+	connGauges         map[string]prometheus.Gauge
+	connTotals         map[string]map[string]prometheus.Counter
+	channelPublishCnt  map[string]prometheus.Counter
+	channelDeliveryCnt map[string]prometheus.Counter
 )
 
 func init() {
@@ -168,6 +190,14 @@ func init() {
 			states[state] = connectionsTotal.WithLabelValues(event, state)
 		}
 		connTotals[event] = states
+	}
+	channelPublishCnt = make(map[string]prometheus.Counter, 4)
+	for _, result := range []string{"accepted", "full", "closed", "store_error"} {
+		channelPublishCnt[result] = channelPublishTotal.WithLabelValues(result)
+	}
+	channelDeliveryCnt = make(map[string]prometheus.Counter, 2)
+	for _, result := range []string{"success", "undelivered"} {
+		channelDeliveryCnt[result] = channelDeliveryTotal.WithLabelValues(result)
 	}
 }
 
@@ -297,6 +327,30 @@ func ObserveStore(backend, operation string, started time.Time, err error) {
 		}
 	}
 	storeDuration.WithLabelValues(backend, operation, result).Observe(time.Since(started).Seconds())
+}
+
+func ChannelQueueReserved() {
+	channelQueueMessages.Inc()
+}
+
+func ChannelQueueReleased() {
+	channelQueueMessages.Dec()
+}
+
+func ChannelPublishResult(result string) {
+	if counter, ok := channelPublishCnt[result]; ok {
+		counter.Inc()
+	}
+}
+
+func ChannelDeliveryResult(result string) {
+	if counter, ok := channelDeliveryCnt[result]; ok {
+		counter.Inc()
+	}
+}
+
+func ChannelNotificationFailed() {
+	channelNotificationFailures.Inc()
 }
 
 // knownActions is the bounded action label whitelist, shared by MetricAction

@@ -12,10 +12,10 @@ import (
 	"github.com/panjf2000/ants/v2"
 )
 
-// MessageHandler is the interface for message offlineMessageHandler
+// MessageHandler participates in the inbound message handler chain.
 type MessageHandler interface {
-	// Handle handles the message, returns true if the message is handled,
-	// otherwise the message is delegated to next offlineMessageHandler.
+	// Handle processes message and reports whether handling is complete.
+	// Returning false passes the message to the next handler in the chain.
 	Handle(h *MessageInterfaceImpl, cliInfo *gate.Info, message *messages.GlideMessage) bool
 }
 
@@ -31,13 +31,12 @@ type Messaging interface {
 	SetGate(g gate.Gateway)
 }
 
-// MessageValidator is used to validate message.
-// if error is not nil, this message will be handled by  MessageValidationHandler
-// the second return value is the reply message, if not nil, the message will be sent to
-// the client, if nil, the MessageValidationHandler will return the error message
+// MessageValidator checks an inbound message. The optional reply overrides the
+// default error notification sent when validation fails.
 type MessageValidator = func(msg *messages.GlideMessage) (error, *messages.GlideMessage)
 
-// MessageValidationHandler validates message before handling
+// MessageValidationHandler runs validators in registration order and stops the
+// handler chain at the first validation error.
 type MessageValidationHandler struct {
 	validators []MessageValidator
 }
@@ -64,6 +63,7 @@ func (m *MessageValidationHandler) Handle(h *MessageInterfaceImpl, cliInfo *gate
 	return false
 }
 
+// DefaultMessageValidator requires a recipient and an action.
 func DefaultMessageValidator(msg *messages.GlideMessage) (error, *messages.GlideMessage) {
 	if msg.To == "" {
 		return errors.New("message.To is empty"), nil
@@ -74,10 +74,10 @@ func DefaultMessageValidator(msg *messages.GlideMessage) (error, *messages.Glide
 	return nil, nil
 }
 
-// HandlerFunc is used to handle message with specified action in ActionHandler
+// HandlerFunc processes a message with a specific action.
 type HandlerFunc func(cliInfo *gate.Info, message *messages.GlideMessage) error
 
-// ActionHandler is a offlineMessageHandler for a specific message action.
+// ActionHandler handles exactly one message action.
 type ActionHandler struct {
 	action messages.Action
 	fn     HandlerFunc
@@ -101,9 +101,11 @@ func (a *ActionHandler) Handle(h *MessageInterfaceImpl, cliInfo *gate.Info, mess
 	return false
 }
 
+// ReplyHandlerFunc processes an action and returns the response to enqueue.
 type ReplyHandlerFunc func(cliInfo *gate.Info, message *messages.GlideMessage) (*messages.GlideMessage, error)
 
-// ActionWithReplyHandler is a offlineMessageHandler for a specific message action, this offlineMessageHandler will return a reply message.
+// ActionWithReplyHandler handles one message action and enqueues the returned
+// reply for the sender. Handler errors are reported through OnHandleMessageError.
 type ActionWithReplyHandler struct {
 	action messages.Action
 	fn     ReplyHandlerFunc
@@ -128,6 +130,7 @@ func (rh *ActionWithReplyHandler) Handle(h *MessageInterfaceImpl, cInfo *gate.In
 	return false
 }
 
+// Options configures handler error notifications and execution.
 type Options struct {
 	NotifyServerError     bool
 	MaxMessageConcurrency int
@@ -144,13 +147,15 @@ func onMessageHandlerPanic(i interface{}) {
 	logger.E("MessageInterfaceImpl panic: %v", i)
 }
 
-// MessageInterfaceImpl default implementation of the messaging interface.
+// MessageInterfaceImpl dispatches messages through an ordered handler chain.
+// Internal lifecycle events run synchronously; other messages use either the
+// worker pool or direct dispatch, depending on Options.
 type MessageInterfaceImpl struct {
-
-	// execPool 100 capacity goroutine pool, 假设每个消息处理需要10ms, 一个协程则每秒能处理100条消息
+	// execPool isolates handlers from connection read loops. Its size is
+	// configured by Options.MaxMessageConcurrency; it is nil in direct mode.
 	execPool *ants.Pool
 
-	// hc message offlineMessageHandler chain
+	// hc is the ordered message handler chain.
 	hc *handlerChain
 
 	subscription subscription.Interface
@@ -162,6 +167,8 @@ type MessageInterfaceImpl struct {
 	directDispatch bool
 }
 
+// NewDefaultImpl constructs a dispatcher. DirectDispatch avoids creating a
+// worker pool; otherwise MaxMessageConcurrency configures the worker-pool size.
 func NewDefaultImpl(options *Options) (*MessageInterfaceImpl, error) {
 
 	ret := MessageInterfaceImpl{
@@ -186,6 +193,10 @@ func NewDefaultImpl(options *Options) (*MessageInterfaceImpl, error) {
 	return &ret, nil
 }
 
+// Handle dispatches an inbound message. Client messages are assigned the
+// connection's current user ID; internal lifecycle events retain their original sender.
+// Submission to a full worker pool returns an error after notifying the client
+// according to the configured error policy.
 func (d *MessageInterfaceImpl) Handle(cInfo *gate.Info, msg *messages.GlideMessage) error {
 
 	if !msg.GetAction().IsInternal() {

@@ -14,10 +14,12 @@ var DefaultCodec = JsonCodec
 
 var errDecode = "message decode error: "
 
+// IsDecodeError reports whether err was produced while decoding an inbound message.
 func IsDecodeError(err error) bool {
 	return err != nil && strings.HasPrefix(err.Error(), errDecode)
 }
 
+// Codec encodes and decodes transport envelopes and message payloads.
 type Codec interface {
 	Decode(data []byte, i interface{}) error
 	Encode(i interface{}) ([]byte, error)

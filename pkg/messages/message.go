@@ -9,7 +9,7 @@ import (
 
 var messageVersion int64 = 1
 
-// GlideMessage common data of all message
+// GlideMessage is the transport envelope shared by all client and server messages.
 type GlideMessage struct {
 	Ver    int64  `json:"ver,omitempty"`
 	Seq    int64  `json:"seq,omitempty"`
@@ -62,13 +62,14 @@ func (g *GlideMessage) String() string {
 	return fmt.Sprintf("&Message{Ver:%d, Action:%s, Data:%s}", g.Ver, g.Action, g.Data)
 }
 
-// Data used to wrap message data.
-// Server received a message, the data type is []byte, it's waiting for deserialize to specified struct.
-// When server push a message to client, the data type is specific struct.
+// Data holds either raw JSON received from the wire or a typed value created by
+// the server. Keeping both forms defers payload decoding until the action handler
+// selects the destination type and avoids re-encoding typed outbound payloads.
 type Data struct {
 	des interface{}
 }
 
+// NewData wraps either raw JSON bytes or a typed payload.
 func NewData(d interface{}) *Data {
 	return &Data{
 		des: d,
@@ -92,6 +93,8 @@ func (d *Data) GetData() interface{} {
 	return d.des
 }
 
+// Deserialize decodes raw JSON into i. When Data already holds a typed pointer
+// of the same type, it copies the pointed-to value instead of round-tripping JSON.
 func (d *Data) Deserialize(i interface{}) error {
 	if d == nil {
 		return errors.New("data is nil")

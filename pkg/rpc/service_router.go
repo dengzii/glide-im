@@ -5,7 +5,8 @@ import (
 	"github.com/smallnest/rpcx/client"
 )
 
-// RoundRobinSelector selects servers with roundrobin.
+// RoundRobinSelector selects discovered servers in rotation.
+// It must not be used concurrently without external synchronization.
 type RoundRobinSelector struct {
 	servers []string
 	i       int
@@ -30,6 +31,7 @@ func (s *RoundRobinSelector) SelectNext() string {
 	return ss[i]
 }
 
+// UpdateServer replaces the server list used by subsequent selections.
 func (s *RoundRobinSelector) UpdateServer(servers map[string]string) {
 	ss := make([]string, 0, len(servers))
 	for k := range servers {

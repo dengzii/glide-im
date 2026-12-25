@@ -1,0 +1,28 @@
+[package]
+name = "glide-im-store"
+description = "Glide IM message store contract with in-memory and SQLite implementations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# SQLite implementation. Off by default so that clients which bring their own
+# storage do not compile a database engine.
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+futures-util = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+rusqlite = { version = "0.37", features = ["bundled"], optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

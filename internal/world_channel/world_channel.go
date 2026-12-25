@@ -19,7 +19,6 @@ import (
 	"github.com/glide-im/glide/pkg/messages"
 	"github.com/glide-im/glide/pkg/mid"
 	"github.com/glide-im/glide/pkg/subscription"
-	"github.com/glide-im/glide/pkg/subscription/subscription_impl"
 )
 
 // PresenceBatchType is the ChatMessage.Type of a batched presence update.
@@ -39,7 +38,7 @@ type PresenceEvent struct {
 }
 
 var (
-	sub    subscription_impl.SubscribeWrap
+	sub    subscription.SubscribeWrap
 	chanId = subscription.ChanID("the_world_channel")
 
 	presenceMu sync.Mutex
@@ -47,14 +46,14 @@ var (
 	batchTimer *time.Timer
 )
 
-func EnableWorldChannel(subscribe subscription_impl.SubscribeWrap) error {
+func EnableWorldChannel(subscribe subscription.SubscribeWrap) error {
 	err := subscribe.CreateChannel(chanId, &subscription.ChanInfo{
 		ID: chanId,
 	})
 	if err != nil {
 		return err
 	}
-	err = subscribe.Subscribe(chanId, "system", &subscription_impl.SubscriberOptions{Perm: subscription_impl.PermWrite})
+	err = subscribe.Subscribe(chanId, "system", &subscription.SubscriberOptions{Perm: subscription.PermWrite})
 	if err != nil {
 		return err
 	}
@@ -64,7 +63,7 @@ func EnableWorldChannel(subscribe subscription_impl.SubscribeWrap) error {
 	return nil
 }
 
-func currentSub() subscription_impl.SubscribeWrap {
+func currentSub() subscription.SubscribeWrap {
 	presenceMu.Lock()
 	s := sub
 	presenceMu.Unlock()
@@ -82,7 +81,7 @@ func OnUserOnline(id gate.ID) {
 	}
 	myId := subscription.SubscriberID(id.UID())
 	err := s.Subscribe(chanId, myId,
-		&subscription_impl.SubscriberOptions{Perm: subscription_impl.PermRead | subscription_impl.PermWrite, Quiet: true})
+		&subscription.SubscriberOptions{Perm: subscription.PermRead | subscription.PermWrite, Quiet: true})
 	if err != nil {
 		logger.E("world channel subscribe online user %s: %v", id.UID(), err)
 		return
@@ -134,9 +133,9 @@ func flushPresence() {
 		Content: string(content),
 		SendAt:  time.Now().Unix(),
 	}
-	_ = s.Publish(chanId, &subscription_impl.PublishMessage{
+	_ = s.Publish(chanId, &subscription.PublishMessage{
 		From:    "system",
-		Type:    subscription_impl.TypeMessage,
+		Type:    subscription.TypeMessage,
 		Message: messages.NewMessage(0, messages.ActionGroupMessage, b),
 	})
 }

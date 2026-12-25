@@ -9,6 +9,7 @@ import (
 	"github.com/smallnest/rpcx/protocol"
 )
 
+// Cli is the common RPC client contract used by service-specific clients.
 type Cli interface {
 	Call(ctx context.Context, fn string, request, reply interface{}) error
 	Broadcast(fn string, request, reply interface{}) error
@@ -16,6 +17,7 @@ type Cli interface {
 	Close() error
 }
 
+// ClientOptions configures service discovery, serialization, and server selection.
 type ClientOptions struct {
 	client.Option
 
@@ -26,12 +28,15 @@ type ClientOptions struct {
 	Selector    client.Selector
 }
 
+// BaseClient wraps an rpcx XClient with Glide's discovery and serialization defaults.
 type BaseClient struct {
 	cli     client.XClient
 	options *ClientOptions
 	id      string
 }
 
+// NewBaseClient creates an rpcx client using etcd discovery when EtcdServers is
+// configured, or a direct TCP connection otherwise. Protobuf is the default serializer.
 func NewBaseClient(options *ClientOptions) (*BaseClient, error) {
 	ret := &BaseClient{
 		options: options,

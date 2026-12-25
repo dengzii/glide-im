@@ -9,7 +9,8 @@ func (d *MessageHandlerImpl) handleHeartbeat(cInfo *gate.Info, msg *messages.Gli
 	return nil
 }
 
-// handleAckRequest 处理接收者收到消息发回来的确认消息
+// handleAckRequest forwards a recipient's acknowledgement to all online devices
+// of the original sender identified by ackMsg.To.
 func (d *MessageHandlerImpl) handleAckRequest(c *gate.Info, msg *messages.GlideMessage) error {
 	ackMsg := new(messages.AckRequest)
 	if !d.unmarshalData(c, msg, ackMsg) {
@@ -17,7 +18,7 @@ func (d *MessageHandlerImpl) handleAckRequest(c *gate.Info, msg *messages.GlideM
 	}
 	ackNotify := messages.NewMessage(0, messages.ActionAckNotify, ackMsg)
 
-	// 通知发送者, 对方已收到消息
+	// Notify the sender that the recipient acknowledged the message.
 	d.dispatchAllDevice(ackMsg.To, ackNotify)
 	return nil
 }

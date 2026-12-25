@@ -11,23 +11,22 @@ import (
 	"github.com/glide-im/glide/pkg/messages"
 )
 
-// Gateway is the basic and common interface for all gate implementations.
-// As the basic gate, it is used to provide a common gate interface for other modules to interact with the gate.
+// Gateway routes messages and lifecycle operations to connected clients.
 type Gateway interface {
-
-	// SetClientID sets the client id with the new id.
+	// SetClientID atomically replaces oldID with newID while preserving the client.
 	SetClientID(old ID, new_ ID) error
 
+	// UpdateClient replaces the client's delivery and presence secrets.
 	UpdateClient(id ID, info *ClientSecrets) error
 
-	// ExitClient exits the client with the given id.
+	// ExitClient disconnects the client with the given ID.
 	ExitClient(id ID) error
 
-	// EnqueueMessage enqueues the message to the client with the given id.
+	// EnqueueMessage queues a message for the client with the given ID.
 	EnqueueMessage(id ID, message *messages.GlideMessage) error
 }
 
-// Server is the interface for the gateway server, which is used to handle and manager client connections.
+// Server accepts connections and dispatches inbound messages to a MessageHandler.
 type Server interface {
 	Gateway
 
@@ -43,7 +42,7 @@ type Server interface {
 // MessageHandler used to handle messages from the gate.
 type MessageHandler func(cliInfo *Info, message *messages.GlideMessage)
 
-// DefaultGateway is gateway default implements.
+// DefaultGateway adds client inspection and registration to Gateway.
 type DefaultGateway interface {
 	Gateway
 
@@ -60,6 +59,7 @@ type DefaultGateway interface {
 	EnqueueMessageToUser(uid string, message *messages.GlideMessage) bool
 }
 
+// Options configures gateway identity, credential decryption, and message dispatch.
 type Options struct {
 	// ID is the gateway id.
 	ID string
@@ -124,6 +124,8 @@ func shardIndex(uid string) uint32 {
 	return h & (clientShards - 1)
 }
 
+// Impl is the default in-memory gateway. Client registries are sharded by user
+// ID so lookups for different users do not contend on one global lock.
 type Impl struct {
 	id string
 
@@ -140,6 +142,8 @@ type Impl struct {
 	d deps
 }
 
+// NewServer constructs an in-memory gateway. SecretKey enables authentication;
+// an empty key leaves credential authentication disabled.
 func NewServer(options *Options) (*Impl, error) {
 	if options == nil {
 		return nil, errors.New("gate: nil options")
@@ -265,9 +269,10 @@ func (c *Impl) AddClient(cs Client) {
 	c.notify(&info, messages.NewMessage(0, messages.ActionInternalOnline, id))
 }
 
-// SetClientID replace the oldID with newID of the client.
-// If the oldID is not exist, return ErrClientNotExist.
-// If the newID is existed, return ErrClientAlreadyExist.
+// SetClientID renames a client and emits the corresponding offline and online
+// lifecycle notifications after the registry has been updated.
+// It returns ErrClientNotExist if oldID is unknown and ErrClientAlreadyExist if
+// newID is already registered.
 func (c *Impl) SetClientID(oldID, newID ID) error {
 	oldID.SetGateway(c.id)
 	newID.SetGateway(c.id)
@@ -325,8 +330,8 @@ func (c *Impl) setClientIDLocked(sOld, sNew *clientShard, oldID, newID ID) (Info
 	return oldInfo, newInfo, nil
 }
 
-// ExitClient close the client with the specified id.
-// If the client is not exist, return ErrClientNotExist.
+// ExitClient removes and closes the client with the given ID.
+// It returns ErrClientNotExist if no such client is registered.
 func (c *Impl) ExitClient(id ID) error {
 	id.SetGateway(c.id)
 
@@ -350,9 +355,8 @@ func (c *Impl) ExitClient(id ID) error {
 	return nil
 }
 
-// EnqueueMessage to the client with the specified id.
-// Messages are enqueued directly to the client's ordered queue (no worker pool),
-// preserving per-client FIFO ordering.
+// EnqueueMessage queues msg for the client with the given ID while preserving
+// FIFO order in that client's outbound queue.
 func (c *Impl) EnqueueMessage(id ID, msg *messages.GlideMessage) error {
 	id.SetGateway(c.id)
 
@@ -453,7 +457,7 @@ func (w *WebsocketGatewayServer) SetMessageHandler(h MessageHandler) {
 }
 
 func (w *WebsocketGatewayServer) HandleConnection(c conn.Connection) ID {
-	// 获取一个临时 uid 标识这个连接
+	// A temporary ID identifies the connection until authentication succeeds.
 	id, err := w.d.tempID(w.gateId)
 	if err != nil {
 		logger.E("[gateway] gen temp id error: %v", err)
@@ -476,7 +480,7 @@ func (w *WebsocketGatewayServer) HandleConnection(c conn.Connection) ID {
 	// Enqueue hello before Run so it is the first message written to the client.
 	_ = ret.EnqueueMessage(messages.NewMessage(0, messages.ActionHello, hello))
 
-	// 开始处理连接的消息
+	// Start processing inbound messages after the initial hello has been queued.
 	ret.Run()
 
 	return id

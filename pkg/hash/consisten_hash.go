@@ -32,6 +32,8 @@ func (n *Nodes) appendVirtual(node Node) {
 	n.virtual = append(n.virtual, node)
 }
 
+// ConsistentHash maps keys onto a hash ring of real nodes and their virtual
+// replicas. The nodes slice is kept sorted by hash for binary-search lookups.
 type ConsistentHash struct {
 	nodes   []Node
 	nodeMap map[string]*Nodes
@@ -40,10 +42,12 @@ type ConsistentHash struct {
 	mu sync.RWMutex
 }
 
+// NewConsistentHash creates a ring with the default number of virtual nodes per real node.
 func NewConsistentHash() *ConsistentHash {
 	return NewConsistentHash2(duplicateVirtual)
 }
 
+// NewConsistentHash2 creates a ring with virtual replicas per real node.
 func NewConsistentHash2(virtual int) *ConsistentHash {
 	hash := &ConsistentHash{
 		nodes:   []Node{},
@@ -54,7 +58,7 @@ func NewConsistentHash2(virtual int) *ConsistentHash {
 	return hash
 }
 
-// Remove node by id, include virtual node.
+// Remove deletes a real node and all of its virtual replicas from the ring.
 func (c *ConsistentHash) Remove(id string) error {
 	nodes, ok := c.nodeMap[id]
 	if !ok {
@@ -86,12 +90,15 @@ func (c *ConsistentHash) Remove(id string) error {
 	return nil
 }
 
+// Get returns the real node responsible for data. Virtual nodes resolve to their
+// backing real node before being returned.
 func (c *ConsistentHash) Get(data string) (*Node, error) {
 	hash := Hash([]byte(data), seed)
 	index, _ := c.findIndex(hash)
 	return c.get(index)
 }
 
+// Add inserts a real node and its configured number of virtual replicas.
 func (c *ConsistentHash) Add(id string) error {
 	_, ok := c.nodeMap[id]
 	if ok {

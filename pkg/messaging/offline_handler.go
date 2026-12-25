@@ -44,6 +44,8 @@ func storeOfflineMessage(to string, msg string) {
 	db.Redis.Expire(context.Background(), key, time.Hour*24*2)
 }
 
+// PushOfflineMessage loads all Redis-backed offline messages for id and queues
+// them for delivery. Malformed entries are skipped without stopping the rest.
 func PushOfflineMessage(h *MessageInterfaceImpl, id string) {
 	key := KeyRedisOfflineMsgPrefix + id
 	members, err := db.Redis.SMembers(context.Background(), key).Result()
@@ -65,6 +67,7 @@ func PushOfflineMessage(h *MessageInterfaceImpl, id string) {
 	// AckOfflineMessage(id)
 }
 
+// AckOfflineMessage deletes the user's offline-message set after acknowledgement.
 func AckOfflineMessage(id string) {
 	key := KeyRedisOfflineMsgPrefix + id
 	result, err := db.Redis.Del(context.Background(), key).Result()

@@ -35,11 +35,11 @@ const (
 	stateClosed
 )
 
-// ClientConfig client config
+// ClientConfig controls heartbeat checks, server heartbeats, and shutdown behavior.
 type ClientConfig struct {
 
-	// ClientHeartbeatDuration is the max interval between messages received from
-	// the client before a heartbeat is counted as lost.
+	// ClientHeartbeatDuration is the interval between client heartbeat checks.
+	// Any successfully read message resets the consecutive lost-heartbeat count.
 	ClientHeartbeatDuration time.Duration
 
 	// ServerHeartbeatDuration is the interval at which the server sends heartbeats.
@@ -68,13 +68,12 @@ type DefaultClient interface {
 
 var _ DefaultClient = (*UserClient)(nil)
 
-// UserClient represent a user conn client.
+// UserClient owns one network connection and its ordered outbound queue.
 //
 // Concurrency model:
 //   - info, credentials, config and msgHandler are guarded by mu. Objects stored
 //     behind credentials/config are immutable once published (copy-on-write).
-//   - hbC is owned exclusively by the runRead goroutine, hbS by runWrite; both
-//     come from the injected Clock.
+//   - hbC and hbS are owned exclusively by runWrite and come from the injected Clock.
 //   - messages is never closed; shutdown is signalled via done/closeReadCh/
 //     closeWriteCh, so EnqueueMessage never sends on a closed channel.
 //   - All connection writes happen on the runWrite goroutine only.
@@ -91,7 +90,8 @@ type UserClient struct {
 	// messages is the buffered channel for message to push to client.
 	messages chan *messages.GlideMessage
 
-	// closeReadCh signals runRead to stop
+	// closeReadCh is closed during shutdown; closing the underlying connection
+	// unblocks runRead from pending I/O.
 	closeReadCh chan struct{}
 	// closeWriteCh signals runWrite to stop (draining first unless CloseImmediately)
 	closeWriteCh chan struct{}
@@ -102,7 +102,7 @@ type UserClient struct {
 	closeReadOnce  sync.Once
 	closeOnce      sync.Once
 
-	// hbC is the client-heartbeat timer (owned by runRead)
+	// hbC is the client-heartbeat timer (owned by runWrite)
 	hbC Timer
 	// hbS is the server-heartbeat timer (owned by runWrite)
 	hbS Timer
